@@ -408,6 +408,8 @@
 .auto-lora-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); }
 .auto-lora-row:hover { background: var(--surface); }
 .auto-lora-name { font-size: var(--fs-sm); font-weight: 600; }
+.lora-suggestions .auto-lora-row { flex-wrap: wrap; }
+.lora-suggestions .grow { min-width: 0; overflow-wrap: anywhere; }
 
 /* ================= 向导（首次运行） ================= */
 .wizard { position: fixed; inset: 0; z-index: 50; background: var(--canvas); display: flex; flex-direction: column; }
@@ -773,6 +775,13 @@
 }
 .lora-toolbar .select { width: 142px; flex: 0 0 142px; }
 .lora-toolbar > .icon-btn { width: 32px; height: 32px; flex: 0 0 32px; background: var(--surface); border: 1px solid var(--border); }
+.lora-alias-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.lora-alias-tools > .btn { max-width: 100%; white-space: normal; text-align: left; }
+.lora-alias-progress { display: grid; gap: var(--sp-1); min-width: 160px; overflow-wrap: anywhere; }
+.lora-alias-progress progress { width: 100%; height: 6px; accent-color: var(--primary); }
+.lora-missing-chinese { font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.lora-missing-chinese:focus-visible { outline: var(--focus-outline); outline-offset: 2px; }
+.lora-missing-chinese:disabled { cursor: default; opacity: .65; }
 .lora-filter-search, .lora-input-with-icon { position: relative; min-width: 0; }
 .lora-filter-search > svg, .lora-input-with-icon > svg {
   position: absolute;

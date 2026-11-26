@@ -309,6 +309,7 @@ class LoraDownloadService:
         hf_client_factory: Callable[..., Any] = HuggingFaceClient,
         search_service_factory: Callable[..., Any] | None = None,
         preview_service: Any = None,
+        profile_refiner: Any = None,
     ) -> None:
         self._db = db
         self.config = config
@@ -319,6 +320,7 @@ class LoraDownloadService:
         self.red_client_factory = red_client_factory
         self.hf_client_factory = hf_client_factory
         self._preview_service = preview_service
+        self._profile_refiner = profile_refiner
         self._search_cache: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._download_lock = asyncio.Lock()
@@ -1163,6 +1165,13 @@ class LoraDownloadService:
     async def _write_profile(self, summary: dict[str, Any], filename: str, family: str, alias: str) -> dict[str, Any]:
         from .lora_import import provider_lora_profile
         profile = provider_lora_profile(dict(summary), safe_filename(filename), family, alias)
+        if self._profile_refiner is not None:
+            # This is a new, unsaved provider profile. Existing user-maintained
+            # profiles remain protected by the insert-only save below.
+            profile = await self._profile_refiner.refine_profile(
+                {**profile, "aliases_authoritative": False}, metadata=summary,
+            )
+            profile["aliases_authoritative"] = True
         profile = self._save_sqlite_profile(family, profile)
         normalized = LoraProfile.from_dict("", profile, family)
         return {

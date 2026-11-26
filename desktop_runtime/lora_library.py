@@ -26,6 +26,7 @@ from winefox_core.storage_models import (
     utcnow_iso,
     validate_public_json,
 )
+from .lora_profiles import PROMPT_MATCH_LIMIT
 
 logger = logging.getLogger("winefox.runtime.lora_library")
 
@@ -35,6 +36,15 @@ _SOURCE_SUBDIRS = ("models/loras", "loras", "imports", "legacy")
 _DELETED_DIR_NAME = "deleted_loras"
 _QUARANTINE_DIR_NAME = ".winefox-quarantine"
 _MAX_LIST = 2000
+MATCH_REASONS = {
+    "no_candidates": "没有匹配的角色 LoRA",
+    "ambiguous": "同名候选不唯一，请在 LoRA 库中选择",
+    "disabled": "匹配的 LoRA 已禁用、隔离或缺失",
+    "not_in_inventory": "匹配的 LoRA 不在 ComfyUI 列表中",
+    "family_mismatch": "匹配的 LoRA 属于其他模型族",
+    "confirmation_required": "检测到可能的角色 LoRA，确认后可用它重画",
+    "removed": "已按你的选择移除自动 LoRA",
+}
 
 
 def _bounded_text(value: Any, limit: int) -> str:
@@ -90,6 +100,7 @@ class LoraLibraryService:
         llm_service: Any = None,
         preview_service: Any = None,
         civitai_client_factory: Callable[..., Any] | None = None,
+        profile_refiner: Any = None,
     ) -> None:
         self._db = db
         self.data_root = Path(data_root)
@@ -101,6 +112,7 @@ class LoraLibraryService:
         self.llm_service = llm_service
         self.preview_service = preview_service
         self.civitai_client_factory = civitai_client_factory
+        self.profile_refiner = profile_refiner
         self._preview_backfilled: set[int] = set()
 
     # -- 配置 ----------------------------------------------------------------
@@ -195,6 +207,7 @@ class LoraLibraryService:
             "comfy_key": _public_text(asset.comfy_key, 200),
             "character": _public_text(character, 100),
             "aliases": [_public_text(item, 100) for item in aliases if _public_text(item, 100)],
+            "has_chinese_name": bool(re.search(r"[\u3400-\u9fff]", " ".join([character, *aliases]))),
             "triggers": [_public_text(item, 100) for item in triggers if _public_text(item, 100)],
             "trigger_candidates": [_public_text(item, 100) for item in text_list(profile.get("suggested_trigger_words")) if _public_text(item, 100)],
             "role": [_public_text(item, 100) for item in role if _public_text(item, 100)],
@@ -582,6 +595,7 @@ class LoraLibraryService:
         added = 0
         matched = 0
         imported_profiles = 0
+        refine_items = []
         for filename, parent_lower in candidates:
             key = lora_path_key(filename)
             if not key:
@@ -603,6 +617,7 @@ class LoraLibraryService:
                         self.profile_store.save(family, display_key, profile)
                         character = str(profile.get("character") or "")
                         imported_profiles += 1
+                        refine_items.append((family, display_key))
             if (family, key) in known:
                 continue
             self.asset_store.register(
@@ -619,11 +634,13 @@ class LoraLibraryService:
                 matched += 1
         if imported_profiles and self.on_profiles_changed is not None:
             self.on_profiles_changed()
+        refinement = self.profile_refiner.enqueue(refine_items) if refine_items and self.profile_refiner else None
         return {
             "added": added,
             "matched_profiles": matched,
             "imported_profiles": imported_profiles,
             "scanned_dirs": [str(d) for d in dirs],
+            "refinement": refinement,
         }
 
     @staticmethod
@@ -659,8 +676,44 @@ class LoraLibraryService:
 
     # -- 匹配预览 ------------------------------------------------------------
 
+    def refine_profiles(self, *, asset_ids=None, family=None, missing_only=False) -> dict:
+        if self.profile_refiner is None:
+            raise AppError(503, "LORA_REFINE_UNAVAILABLE", "中文别名服务尚未就绪")
+        assets = (
+            [self._require_asset(asset_id) for asset_id in dict.fromkeys(asset_ids)]
+            if asset_ids is not None else self.asset_store.list(model_family=family, limit=_MAX_LIST)
+        )
+        items = []
+        seeded = False
+        for asset in assets:
+            if ((family and asset.model_family != family) or asset.disabled
+                    or asset.state != "installed" or bool((asset.info or {}).get("file_missing"))):
+                continue
+            rec, profile = self._profile_for_asset(asset)
+            if missing_only and re.search(r"[\u3400-\u9fff]", " ".join([
+                str(profile.get("character") or ""), *text_list(profile.get("aliases")),
+            ])):
+                continue
+            if rec is None:
+                key = asset.comfy_key or asset.filename
+                profile = {"lora": key, "character": Path(asset.filename).stem, "aliases": [], "trigger_words": []}
+                self.profile_store.save(asset.model_family, key, profile)
+                seeded = True
+            else:
+                key = rec.display_key
+            items.append((asset.model_family, key))
+        if seeded and self.on_profiles_changed is not None:
+            self.on_profiles_changed()
+        return self.profile_refiner.enqueue(items, manual=True)
+
     async def match_preview(self, prompt: str, *, family: str, limit: int = 8) -> dict:
-        prompt = _bounded_text(prompt, 500)
+        return await self.resolve_for_prompt(prompt, family=family, limit=limit)
+
+    async def resolve_for_prompt(
+        self, prompt: str, *, family: str, allow_llm: bool = True, limit: int = 8,
+    ) -> dict:
+        """The shared matching policy; callers decide whether a suggestion was seen."""
+        prompt = _bounded_text(prompt, PROMPT_MATCH_LIMIT)
         if not prompt:
             raise AppError(422, "LORA_MATCH_INVALID", "请输入要匹配的提示词")
         family = str(family or "").strip().lower()
@@ -668,7 +721,7 @@ class LoraLibraryService:
             raise AppError(422, "LORA_MATCH_INVALID", f"不支持的模型族: {family}")
         limit = max(1, min(int(limit or 8), 20))
         service = self._build_service()
-        result = service.match(prompt, family=family, limit=limit)
+        revision = self._family_revision(family)
         profiles = service.profiles_for(family)
         # 已安装/未禁用/未隔离且文件在库的资产可进入候选；
         # 无资产记录的档案无禁用/隔离/缺失状态，视为可用。
@@ -677,6 +730,11 @@ class LoraLibraryService:
             for a in self.asset_store.list(family, limit=2000)
         }
         asset_names = LoraNameIndex(assets)
+        excluded = [
+            name for name, asset in assets.items()
+            if asset.state != "installed" or asset.disabled or bool((asset.info or {}).get("file_missing"))
+        ]
+        result = service.match(prompt, family=family, limit=limit, excluded_keys=excluded)
 
         def _is_eligible(lora_name: str) -> bool:
             if asset_names.ambiguous(lora_name):
@@ -691,8 +749,14 @@ class LoraLibraryService:
             )
 
         matches: list[dict[str, Any]] = []
+        rejected = []
+        if not result.matches and excluded:
+            unfiltered = service.match(prompt, family=family, limit=limit)
+            if unfiltered.matches or unfiltered.ambiguous:
+                rejected.append("disabled")
         for selection in result.matches:
             if not _is_eligible(selection.lora_name):
+                rejected.append("disabled")
                 continue
             lp = profiles.get(selection.key)
             asset = assets.get(asset_names.resolve(selection.lora_name))
@@ -724,15 +788,25 @@ class LoraLibraryService:
                 "filename": _public_text(asset.filename if asset else selection.lora_name, 200),
                 "id": asset.id if asset else None,
                 "source": "rule",
+                "match_kind": selection.match_kind,
                 "note": _public_text(
                     f"本地命中：{character or selection.key}（{selection.matched_term or selection.key}）",
                     200,
                 ),
             })
-        if not matches and self.llm_service is not None:
+        reason = "ambiguous" if result.ambiguous else (rejected[0] if rejected else "no_candidates")
+        if not matches and not result.ambiguous and not rejected and allow_llm and self.llm_service is not None:
             llm_item = await self._llm_rescue(service, prompt, family, assets, _is_eligible, limit)
             if llm_item is not None:
                 matches = [llm_item]
+        if self._family_revision(family) != revision:
+            return await self.resolve_for_prompt(prompt, family=family, allow_llm=False, limit=limit)
+        matches = matches[:min(3, limit) if result.multi else 1]
+        cross_family = None
+        if not matches and reason == "no_candidates":
+            cross_family = service.suggest_cross_family(prompt, current_family=family)
+            if cross_family is not None:
+                reason = "family_mismatch"
         return {
             "prompt": prompt,
             "family": family,
@@ -740,6 +814,10 @@ class LoraLibraryService:
             "connector_found": result.connector_found,
             "connector": _public_text(result.connector, 60),
             "matches": matches,
+            "revision": revision,
+            "reason": "" if matches else reason,
+            "reason_text": "" if matches else MATCH_REASONS.get(reason, ""),
+            "cross_family_suggestion": cross_family.to_dict() if cross_family else None,
         }
 
     # -- LLM 补救层（保守：规则无可靠命中时才调用，结果仍须通过本地校验） ----
@@ -839,6 +917,7 @@ class LoraLibraryService:
             "filename": _public_text(lora_name, 200),
             "id": matched.get("id"),
             "source": "llm",
+            "match_kind": "llm",
             "note": reason,
         }
 

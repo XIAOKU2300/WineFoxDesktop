@@ -17,8 +17,8 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
-from .lora_binding import lora_path_key, text_list
+from typing import Any, Iterable, Optional
+from .lora_binding import lora_is_excluded, lora_path_key, text_list
 
 # ---------------------------------------------------------------------------
 # 模型族
@@ -271,6 +271,7 @@ class LoraMatchResult:
     multi: bool = False
     connector_found: bool = False
     connector: str = ""
+    ambiguous: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -278,6 +279,7 @@ class LoraMatchResult:
             "multi": self.multi,
             "connector_found": self.connector_found,
             "connector": self.connector,
+            "ambiguous": self.ambiguous,
         }
 
 
@@ -927,6 +929,8 @@ class LoraService:
         family: Optional[str] = None,
         limit: int = 3,
         include_fuzzy: bool = True,
+        *,
+        excluded_keys: Iterable[str] = (),
     ) -> LoraMatchResult:
         """在指定模型族内匹配（移植原插件评分：exact>=58 / fuzzy>=78）。"""
         family = str(family or "").strip().lower() or self.default_family
@@ -936,8 +940,21 @@ class LoraService:
         if not raw_text or not text_norm:
             return result
 
-        profiles = self.profiles_for(family)
+        excluded = tuple(excluded_keys)
+        profiles = {
+            key: profile for key, profile in self.profiles_for(family).items()
+            if not lora_is_excluded(profile.lora_name, excluded)
+        }
         blocked = self._blocked_markers(profiles)
+        # A shared alias is an explicit ambiguity, not an empty result that
+        # downstream LLM rescue may turn into an arbitrary character.
+        result.ambiguous = any(
+            marker in blocked
+            and self._profile_match_marker_hits_text(marker, text_norm, raw_text, term)
+            for profile in profiles.values()
+            for term in self.profile_terms(profile, include_triggers=False)
+            if (marker := normalize_match_key(term))
+        )
         scored: list[dict[str, Any]] = []
         for key, profile in profiles.items():
             match = self._score_lora_profile_match(raw_text, key, profile, blocked_markers=blocked)
@@ -959,6 +976,18 @@ class LoraService:
             scored.append(match)
 
         scored.sort(key=self._lora_profile_match_sort_key, reverse=True)
+        # Equal evidence for the same identity must not depend on DB order.
+        best_ranks: dict[str, tuple] = {}
+        competing: dict[str, set[str]] = {}
+        for match in scored:
+            marker = normalize_match_key(match.get("term") or "")
+            rank = self._lora_profile_match_sort_key(match)[:3]
+            if rank == best_ranks.setdefault(marker, rank):
+                competing.setdefault(marker, set()).add(lora_path_key(match["profile"].lora_name))
+        ambiguous_markers = {
+            marker for marker, names in competing.items() if len(names) > 1
+        }
+        result.ambiguous = result.ambiguous or bool(ambiguous_markers)
         used_lora: set[str] = set()
         used_markers: set[str] = set()
         selected: list[dict[str, Any]] = []
@@ -966,7 +995,7 @@ class LoraService:
             profile = match.get("profile")
             lora_key = lora_path_key(profile.lora_name)
             term_marker = normalize_match_key(match.get("term") or "")
-            if not lora_key or lora_key in used_lora or (term_marker and term_marker in used_markers):
+            if not lora_key or term_marker in ambiguous_markers or lora_key in used_lora or (term_marker and term_marker in used_markers):
                 continue
             used_lora.add(lora_key)
             if term_marker:

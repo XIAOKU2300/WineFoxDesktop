@@ -44,12 +44,22 @@ export class LoraLibraryView {
     this.matchResults = null;
     this.matchNotice = "";
     this.matchError = "";
+    this.refineJob = store.get("loraRefineJob") || null;
+    this.refineStarting = false;
+    this.refineCancelling = false;
+    this.refineTimer = null;
+    this.refineGeneration = 0;
+    this.refineNotice = "";
+    this.refineFailures = 0;
+    this.disposed = false;
   }
 
   async mount(container) {
+    this.disposed = false;
     this.root = container;
     this.render();
     await this.load();
+    if (this.aliasRefinementRunning()) this.scheduleAliasRefinePoll();
   }
 
   render() {
@@ -227,6 +237,7 @@ export class LoraLibraryView {
         ]),
         el("button", { class: "icon-btn", type: "button", id: "lora-lib-refresh", title: "重新读取本地 LoRA", "aria-label": "重新读取本地 LoRA" }, [ic("refresh")]),
       ]),
+      this.aliasRefinePanel(),
       el("div", { id: "lora-lib-body", class: "lora-library-list", "aria-live": "polite" }, [this.libraryContent()]),
     ]);
   }
@@ -297,6 +308,11 @@ export class LoraLibraryView {
       el("div", { class: "lora-library-state" }, [
         quarantined ? el("span", { class: "badge warn" }, "已隔离") : el("span", { class: "badge ok" }, "已安装"),
         item.disabled ? el("span", { class: "badge danger" }, "匹配关闭") : null,
+        !this.hasChineseName(item) ? el("button", {
+          class: "badge warn lora-missing-chinese", type: "button", "data-refine": item.id,
+          title: "点此补全", "aria-label": `为 ${label} 生成中文别名`,
+          disabled: quarantined || this.refineStarting || this.aliasRefinementRunning(),
+        }, "无中文名") : null,
       ]),
       el("div", { class: "lora-library-actions" }, [
         el("button", { class: "icon-btn", type: "button", "data-edit": item.id, title: "编辑档案", "aria-label": `编辑 ${label}` }, [ic("gear")]),
@@ -326,6 +342,150 @@ export class LoraLibraryView {
     return this.items.find((item) => String(item.id) === String(id)) || null;
   }
 
+  hasChineseName(item) {
+    if (typeof item?.has_chinese_name === "boolean") return item.has_chinese_name;
+    return [item?.character, ...(Array.isArray(item?.aliases) ? item.aliases : [])]
+      .some((value) => /[\u3400-\u9fff]/u.test(String(value || "")));
+  }
+
+  aliasRefinementRunning() {
+    return !!this.refineJob && !["completed", "cancelled", "failed"].includes(this.refineJob.status);
+  }
+
+  aliasRefinePanel() {
+    const job = this.refineJob;
+    const running = this.aliasRefinementRunning();
+    const total = Math.max(0, Number(job?.total) || 0);
+    const completed = Math.max(0, Math.min(total, Number(job?.completed) || 0));
+    const percent = total ? Math.round(completed * 100 / total) : 0;
+    return el("div", { class: "lora-alias-tools", id: "lora-alias-tools", "aria-live": "polite" }, [
+      el("button", {
+        class: "btn btn-sm", type: "button", id: "lora-refine-batch",
+        disabled: !this.loaded || this.refineStarting || running,
+      }, [ic("wand"), this.refineStarting ? "正在开始补全…" : "为缺少中文名的 LoRA 批量补全"]),
+      job ? el("div", { class: "lora-alias-progress grow" }, [
+        el("span", { class: "text-xs" }, `${completed} / ${total} · ${this.refineNotice || job.message || (running ? "正在补全中文别名" : job.status === "cancelled" ? "已取消补全" : "补全结束")}`),
+        running ? el("progress", { max: "100", value: String(percent), "aria-label": "中文别名补全进度" }) : null,
+      ]) : null,
+      running ? el("button", { class: "btn btn-sm", type: "button", id: "lora-refine-cancel", disabled: this.refineCancelling }, [
+        ic("x"), this.refineCancelling ? "正在取消…" : "取消补全",
+      ]) : null,
+    ]);
+  }
+
+  renderAliasRefineStatus() {
+    const previous = $("#lora-alias-tools", this.root);
+    if (previous?.parentNode) previous.replaceWith(this.aliasRefinePanel());
+    const dialog = this.refineDialog;
+    if (dialog?.overlay.isConnected) {
+      const running = this.refineStarting || this.aliasRefinementRunning();
+      const button = $("#le-refine", dialog.overlay);
+      if (button) button.disabled = running;
+      const save = $("#le-save", dialog.overlay);
+      if (save) save.disabled = running;
+      const status = $("#le-refine-status", dialog.overlay);
+      if (status) status.textContent = this.refineNotice || this.refineJob?.message || "";
+    }
+  }
+
+  async startAliasRefinement(assetIds) {
+    if (this.disposed || this.refineStarting || this.aliasRefinementRunning()) return;
+    this.refineStarting = true;
+    this.refineNotice = "";
+    this.renderAliasRefineStatus();
+    try {
+      const job = await api.post("/lora/library/refine", {
+        family: this.family, missing_only: !assetIds?.length,
+        ...(assetIds?.length ? { asset_ids: assetIds } : {}),
+      });
+      this.refineJob = job;
+      store.set("loraRefineJob", job);
+      if (this.disposed) return;
+      if (this.aliasRefinementRunning()) this.scheduleAliasRefinePoll();
+      else await this.finishAliasRefinement();
+    } catch (error) {
+      toast("中文别名补全未开始：" + (error?.message || "请稍后重试"), "warn");
+    } finally {
+      this.refineStarting = false;
+      if (!this.disposed && this.root?.isConnected) this.renderAliasRefineStatus();
+    }
+  }
+
+  scheduleAliasRefinePoll() {
+    clearTimeout(this.refineTimer);
+    if (this.disposed || !this.root?.isConnected || !this.aliasRefinementRunning()) return;
+    const generation = this.refineGeneration;
+    this.refineTimer = setTimeout(() => this.pollAliasRefinement(generation), Math.min(15000, 1000 * 2 ** this.refineFailures));
+  }
+
+  async pollAliasRefinement(generation) {
+    if (generation !== this.refineGeneration || !this.root?.isConnected || !this.aliasRefinementRunning()) return;
+    const id = this.refineJob.id;
+    try {
+      const job = await api.get(`/lora/library/refine/${encodeURIComponent(id)}`);
+      if (generation !== this.refineGeneration || this.refineJob?.id !== id || !this.root?.isConnected) return;
+      this.refineJob = job;
+      this.refineNotice = "";
+      this.refineFailures = 0;
+      store.set("loraRefineJob", job);
+      this.renderAliasRefineStatus();
+      if (!this.aliasRefinementRunning()) { await this.finishAliasRefinement(); return; }
+    } catch (error) {
+      if (generation !== this.refineGeneration || !this.root?.isConnected) return;
+      if ([404, 410].includes(error?.status)) {
+        this.refineJob = { ...this.refineJob, status: "failed", message: "补全任务已结束或服务已重启，请重新补全" };
+        store.set("loraRefineJob", this.refineJob);
+        this.renderAliasRefineStatus();
+        await this.finishAliasRefinement();
+        return;
+      }
+      this.refineFailures = Math.min(4, this.refineFailures + 1);
+      this.refineNotice = "暂时无法读取进度，正在重新连接";
+      this.renderAliasRefineStatus();
+    }
+    this.scheduleAliasRefinePoll();
+  }
+
+  async finishAliasRefinement() {
+    clearTimeout(this.refineTimer);
+    const job = this.refineJob;
+    store.set("catalog", null);
+    if (!this.root?.isConnected) return;
+    const dialog = this.refineDialog;
+    if (dialog?.overlay.isConnected) {
+      try {
+        const item = await api.loraLibraryGet(dialog.id);
+        if (dialog.overlay.isConnected) {
+          const aliases = $("#le-aliases", dialog.overlay);
+          if (aliases && aliases.value === dialog.aliases) aliases.value = (item.aliases || []).join(", ");
+        }
+      } catch { /* 已完成的档案稍后可重新打开读取。 */ }
+    }
+    await this.load();
+    this.renderAliasRefineStatus();
+    if (job?.status === "completed") toast(job.message || "中文别名补全完成", job.failed ? "warn" : "ok");
+  }
+
+  async cancelAliasRefinement() {
+    if (!this.aliasRefinementRunning() || this.refineCancelling) return;
+    this.refineCancelling = true;
+    this.refineGeneration += 1;
+    clearTimeout(this.refineTimer);
+    this.renderAliasRefineStatus();
+    try {
+      this.refineJob = await api.post(`/lora/library/refine/${encodeURIComponent(this.refineJob.id)}/cancel`, {});
+      store.set("loraRefineJob", this.refineJob);
+      if (this.aliasRefinementRunning()) this.scheduleAliasRefinePoll();
+      else await this.finishAliasRefinement();
+    } catch (error) {
+      toast("取消补全失败：" + (error?.message || "请稍后重试"), "warn");
+      this.scheduleAliasRefinePoll();
+    } finally {
+      this.refineCancelling = false;
+      if (this.root?.isConnected) this.renderAliasRefineStatus();
+    }
+  }
+
   bindEvents() {
     const root = this.root;
     root.addEventListener("click", (event) => {
@@ -333,6 +493,10 @@ export class LoraLibraryView {
       if (tab) { this.setTab(tab.dataset.loraTab); return; }
       const refresh = event.target.closest("#lora-lib-refresh");
       if (refresh) { void this.load(); return; }
+      if (event.target.closest("#lora-refine-batch")) { void this.startAliasRefinement(); return; }
+      if (event.target.closest("#lora-refine-cancel")) { void this.cancelAliasRefinement(); return; }
+      const refine = event.target.closest("[data-refine]");
+      if (refine && !refine.disabled) { void this.startAliasRefinement([Number(refine.dataset.refine)]); return; }
       const probe = event.target.closest("#lora-bridge-probe");
       if (probe) { void this.probeDownloadChannel(probe); return; }
       const download = event.target.closest("[data-lora-download]");
@@ -1186,6 +1350,10 @@ export class LoraLibraryView {
         el("div", { class: "field" }, [
           el("label", { for: "le-aliases" }, "别名"),
           el("input", { id: "le-aliases", class: "input", type: "text", value: asList(item.aliases).join(", "), autocomplete: "off" }),
+          el("div", { class: "row wrap gap-2" }, [
+            el("button", { class: "btn btn-sm", type: "button", id: "le-refine", disabled: item.state === "quarantined" || this.refineStarting || this.aliasRefinementRunning() }, [ic("wand"), "生成中文别名"]),
+            el("span", { class: "hint", id: "le-refine-status", "aria-live": "polite" }, ""),
+          ]),
         ]),
         el("div", { class: "field" }, [
           el("label", { for: "le-role" }, "角色"),
@@ -1212,8 +1380,10 @@ export class LoraLibraryView {
     ]));
     const previousFocus = document.activeElement;
     document.body.append(overlay);
+    this.refineDialog = { overlay, id: item.id, aliases: asList(item.aliases).join(", ") };
     const close = () => {
       overlay.remove();
+      if (this.refineDialog?.overlay === overlay) this.refineDialog = null;
       document.removeEventListener("keydown", onKey);
       previousFocus?.focus();
     };
@@ -1234,6 +1404,10 @@ export class LoraLibraryView {
     };
     document.addEventListener("keydown", onKey);
     $("#le-cancel", overlay)?.addEventListener("click", close);
+    $("#le-refine", overlay)?.addEventListener("click", () => {
+      this.refineDialog.aliases = $("#le-aliases", overlay)?.value || "";
+      void this.startAliasRefinement([Number(item.id)]);
+    });
     $("#le-use-suggested", overlay)?.addEventListener("click", () => {
       $("#le-triggers", overlay).value = asList(item.trigger_candidates).join(", ");
       $("#le-triggers", overlay).focus();
@@ -1311,6 +1485,9 @@ export class LoraLibraryView {
   }
 
   dispose() {
+    this.disposed = true;
+    this.refineGeneration += 1;
+    clearTimeout(this.refineTimer);
     this.loadToken += 1;
     this.searchController?.abort();
     this.searchController = null;

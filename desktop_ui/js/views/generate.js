@@ -11,6 +11,14 @@ const STEPS_OPTS = [16, 20, 24, 28, 32, 40];
 const CFG_OPTS = [3.5, 5, 6, 7, 8, 10, 12];
 const SAMPLERS = ["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_3m_sde", "uni_pc"];
 const SCHEDULERS = ["normal", "karras", "exponential", "sgm_uniform", "simple"];
+const LORA_PREVIEW_WAIT_MS = 3000;
+const LORA_MATCH_PROMPT_LIMIT = 2000;
+const LORA_SOURCE_LABELS = { manual: "手动选择", confirmed: "预览确认", auto_exact: "自动精确匹配", none: "未应用" };
+const LORA_REASON_LABELS = {
+  no_candidates: "没有匹配候选", ambiguous: "存在同名候选，需要确认",
+  disabled: "LoRA 已禁用或隔离", not_in_inventory: "不在 ComfyUI 列表",
+  family_mismatch: "模型族不符",
+};
 
 export class GenerateView {
   constructor() {
@@ -39,6 +47,9 @@ export class GenerateView {
       autoLoraMatches: [], // 生成前自动匹配预览：提交时作为 auto_lora_confirmations
       autoLoraBusy: false,
       autoLoraPreviewReady: false,
+      autoLoraPreviewDirty: false,
+      waitingForLora: false,
+      catalogRefreshing: false,
       submitting: false,
       cancelling: false,
     };
@@ -49,6 +60,7 @@ export class GenerateView {
     this.loraFallbackHandler = null;
     this.loraPageFrame = null;
     this._autoPreviewTimer = null;
+    this.active = true;
   }
 
   async mount(container) {
@@ -59,6 +71,33 @@ export class GenerateView {
     const cat = store.get("catalog") || { families: [], checkpoints: [], loras: [], workflows: [] };
     this.syncWorkflow(this.state.family, this.state.mode);
     this.render();
+  }
+
+  async activate() {
+    this.active = true;
+    if (!store.get("catalog")) {
+      this.state.catalogRefreshing = true;
+      const button = $("#g-submit", this.root);
+      if (button) { button.disabled = true; button.replaceChildren(ic("refresh"), "正在更新 LoRA…"); }
+      try {
+        store.set("catalog", await api.catalog());
+      } catch { /* 连接暂时不可用时仍可编辑提示词。 */ }
+      finally {
+        this.state.catalogRefreshing = false;
+        if (this.active && this.root?.isConnected) {
+          this.syncWorkflow();
+          this.render();
+        }
+      }
+    }
+    if (this.active && this.root?.isConnected) this.scheduleAutoLoraPreview();
+  }
+
+  deactivate() {
+    this.active = false;
+    this.cancelAutoLoraPreview();
+    this.state.autoLoraPreviewReady = false;
+    this._autoPreviewContext = null;
   }
 
   render() {
@@ -408,11 +447,12 @@ export class GenerateView {
           el("div", { class: "canvas-area", id: "canvas-area", tabindex: "0", role: "img" }, content),
         ]),
         this.promptDebugCard(),
+        this.loraSuggestionPanel(),
         this.autoLoraPanel(),
         el("div", { class: "gen-actions gen-submit-bar" }, [
-          el("button", { class: "btn btn-primary", id: "g-submit", type: "button", disabled: !!s.job || s.submitting }, [
+          el("button", { class: "btn btn-primary", id: "g-submit", type: "button", disabled: !!s.job || s.submitting || s.catalogRefreshing }, [
             s.mode === "img2img" ? ic("wand") : ic("play"),
-            esc(s.job ? "生成中…" : s.submitting ? "提交中…" : "开始生成"),
+            esc(s.job ? "生成中…" : s.catalogRefreshing ? "正在更新 LoRA…" : s.waitingForLora ? "正在匹配 LoRA…" : s.submitting ? "提交中…" : "开始生成"),
           ]),
           el("button", { class: "btn btn-sm", id: "g-cancel", type: "button", hidden: !s.job }, "取消"),
           ...this.resultActions(),
@@ -457,6 +497,22 @@ export class GenerateView {
     }
     if (Array.isArray(dbg.loras) && dbg.loras.length) {
       rows.push(["应用 LoRA", dbg.loras.map((l) => `${l.name}${l.strength != null ? ` @${Number(l.strength).toFixed(2)}` : ""}`).join("、")]);
+    }
+    const autoLora = dbg.auto_lora || s.job?.meta?.auto_lora || s.result?.job?.meta?.auto_lora;
+    if (autoLora) {
+      const source = autoLora.source || "none";
+      rows.push(["LoRA 来源", `${LORA_SOURCE_LABELS[source] || "未应用"}（${source}）`]);
+      const reasons = Array.isArray(autoLora.reasons) ? autoLora.reasons : [];
+      const reasonTexts = reasons.map((reason) => typeof reason === "string"
+        ? LORA_REASON_LABELS[reason] || reason
+        : reason.reason_text || LORA_REASON_LABELS[reason.reason] || "").filter(Boolean);
+      if (autoLora.reason_text || autoLora.reason) {
+        reasonTexts.unshift(autoLora.reason_text || LORA_REASON_LABELS[autoLora.reason] || autoLora.reason);
+      }
+      if (reasonTexts.length) rows.push(["未应用原因", [...new Set(reasonTexts)].join("；")]);
+      if (autoLora.suggestions?.length) {
+        rows.push(["待确认 LoRA", autoLora.suggestions.map((item) => item.character || item.name || item.key).filter(Boolean).join("、")]);
+      }
     }
     if (dbg.lora_injection) {
       rows.push(["实际注入词", (dbg.lora_injection.applied || []).join(", ")]);
@@ -532,6 +588,48 @@ export class GenerateView {
   }
 
   /* ============ 生成前自动匹配预览 + 用户移除 ============ */
+  loraSuggestionPanel() {
+    const suggestions = this.state.result?.job?.meta?.auto_lora?.suggestions || [];
+    if (!suggestions.length) return null;
+    return el("section", { class: "auto-lora-panel lora-suggestions", "aria-label": "可能匹配的 LoRA" }, suggestions.map((item) =>
+      el("div", { class: "auto-lora-row" }, [
+        el("span", { class: "grow text-sm" }, `检测到可能的角色 LoRA：${item.character || item.name || item.key || "未命名"}`),
+        el("button", {
+          class: "btn btn-sm", type: "button", disabled: !!this.state.job || this.state.submitting,
+          onclick: () => this.redrawWithLoraSuggestion(item),
+        }, [ic("refresh"), "用它重画"]),
+      ])));
+  }
+
+  async redrawWithLoraSuggestion(item) {
+    const s = this.state;
+    if (s.job || s.submitting || s.catalogRefreshing) return;
+    const name = item.name || item.lora_name || item.lora || item.filename;
+    if (!name) return;
+    const last = s.lastParams || {};
+    this.cancelAutoLoraPreview();
+    Object.assign(s.params, {
+      prompt: last.prompt ?? s.params.prompt,
+      negative: last.negative_prompt ?? s.params.negative,
+      width: last.width || s.params.width, height: last.height || s.params.height,
+    });
+    s.family = last.family || s.family;
+    s.mode = last.mode || s.mode;
+    s.workflow = last.workflow || s.workflow;
+    s.seed = -1;
+    const strength = Number(item.strength_model);
+    s.loras.clear();
+    s.loras.set(name, {
+      label: item.character || name,
+      strength: Number.isFinite(strength) && strength > 0 && strength <= 1.5 ? strength : .75,
+    });
+    s.autoLoraMatches = [];
+    s.autoLoraPreviewReady = false;
+    s.autoLoraPreviewDirty = false;
+    this.render();
+    await this.submit();
+  }
+
   autoLoraPanel() {
     const s = this.state;
     let panel;
@@ -605,47 +703,89 @@ export class GenerateView {
 
   scheduleAutoLoraPreview() {
     const s = this.state;
-    if (this._autoPreviewTimer != null) { clearTimeout(this._autoPreviewTimer); this._autoPreviewTimer = null; }
-    this._autoPreviewController?.abort();
-    this._autoPreviewController = null;
-    const prompt = (s.params?.prompt || "").trim();
-    const family = s.family;
-    const seq = (s._autoPreviewSeq = (s._autoPreviewSeq || 0) + 1);
-    s.autoLoraBusy = true;
+    this.cancelAutoLoraPreview();
     s.autoLoraPreviewReady = false;
     s.autoLoraMatches = [];
-    this.refreshAutoLoraPanel();
-    if (!prompt || s.loras.size || s.job || s.submitting) {
-      s.autoLoraBusy = false;
-      s.autoLoraPreviewReady = false;
+    this._autoPreviewContext = null;
+    const context = this.autoLoraContext();
+    s.autoLoraPreviewDirty = !!context.prompt && !s.loras.size && !!(s.job || s.submitting || !this.active);
+    if (!context.prompt || s.loras.size || s.job || s.submitting || !this.active) {
       this.refreshAutoLoraPanel();
       return;
     }
-    this._autoPreviewTimer = setTimeout(async () => {
+    s.autoLoraBusy = true;
+    const pending = { ...context, seq: s._autoPreviewSeq };
+    pending.promise = new Promise((resolve) => { pending.resolve = resolve; });
+    this._autoPreviewPending = pending;
+    this.refreshAutoLoraPanel();
+    this._autoPreviewTimer = setTimeout(() => this.runAutoLoraPreview(pending), 450);
+  }
+
+  autoLoraContext() {
+    return { prompt: (this.state.params?.prompt || "").trim(), family: this.state.family, mode: this.state.mode };
+  }
+
+  sameAutoLoraContext(context) {
+    const current = this.autoLoraContext();
+    return !!context && context.prompt === current.prompt && context.family === current.family && context.mode === current.mode;
+  }
+
+  async runAutoLoraPreview(pending) {
+    if (this._autoPreviewPending !== pending) return;
+    const s = this.state;
+    if (this._autoPreviewTimer != null) {
+      clearTimeout(this._autoPreviewTimer);
       this._autoPreviewTimer = null;
-      const controller = new AbortController();
-      this._autoPreviewController = controller;
-      try {
-        const result = await api.loraMatchPreview({ prompt, family }, { signal: controller.signal });
-        if (seq !== s._autoPreviewSeq || !this.root?.isConnected) return;
-        s.autoLoraBusy = false;
-        s.autoLoraPreviewReady = true;
-        s.autoLoraMatches = Array.isArray(result?.matches) ? result.matches : [];
-        this.refreshAutoLoraPanel();
-      } catch {
-        if (seq !== s._autoPreviewSeq || !this.root?.isConnected) return;
-        s.autoLoraBusy = false;
+    }
+    const controller = new AbortController();
+    this._autoPreviewController = controller;
+    let ready = false;
+    try {
+      const prompt = Array.from(pending.prompt.replace(/\s+/g, " ")).slice(0, LORA_MATCH_PROMPT_LIMIT).join("");
+      const result = await api.loraMatchPreview({ prompt, family: pending.family }, { signal: controller.signal });
+      if (pending.seq !== s._autoPreviewSeq || !this.root?.isConnected || !this.sameAutoLoraContext(pending)) return;
+      s.autoLoraPreviewReady = true;
+      s.autoLoraMatches = Array.isArray(result?.matches) ? result.matches : [];
+      this._autoPreviewContext = { ...pending, revision: result?.revision };
+      ready = true;
+    } catch {
+      if (pending.seq === s._autoPreviewSeq) {
         s.autoLoraPreviewReady = false;
         s.autoLoraMatches = [];
+      }
+    } finally {
+      pending.resolve(ready);
+      if (this._autoPreviewPending === pending) {
+        this._autoPreviewPending = null;
+        this._autoPreviewController = null;
+        s.autoLoraBusy = false;
         this.refreshAutoLoraPanel();
       }
-    }, 450);
+    }
+  }
+
+  async waitForAutoLoraPreview() {
+    const pending = this._autoPreviewPending;
+    if (!pending) return;
+    this.state.waitingForLora = true;
+    const button = $("#g-submit", this.root);
+    if (button) { button.disabled = true; button.replaceChildren(ic("wand"), "正在匹配 LoRA…"); }
+    if (this._autoPreviewTimer != null) void this.runAutoLoraPreview(pending);
+    let timer;
+    try {
+      await Promise.race([pending.promise, new Promise((resolve) => { timer = setTimeout(() => resolve(false), LORA_PREVIEW_WAIT_MS); })]);
+    } finally {
+      clearTimeout(timer);
+      this.state.waitingForLora = false;
+    }
   }
 
   cancelAutoLoraPreview() {
     if (this._autoPreviewTimer != null) { clearTimeout(this._autoPreviewTimer); this._autoPreviewTimer = null; }
     this._autoPreviewController?.abort();
     this._autoPreviewController = null;
+    this._autoPreviewPending?.resolve(false);
+    this._autoPreviewPending = null;
     this.state._autoPreviewSeq = (this.state._autoPreviewSeq || 0) + 1;
     this.state.autoLoraBusy = false;
     this.refreshAutoLoraPanel();
@@ -666,6 +806,7 @@ export class GenerateView {
     if (neg) neg.value = s.params.negative;
     const seed = $("#g-seed", this.root);
     if (seed) seed.value = "-1";
+    this.scheduleAutoLoraPreview();
     prompt?.focus();
     prompt?.setSelectionRange?.(s.params.prompt.length, s.params.prompt.length);
     toast("已恢复上次提示词，修改后点击「开始生成」", "info");
@@ -797,6 +938,7 @@ export class GenerateView {
       }
       this.syncWorkflow();
       this.render();
+      this.scheduleAutoLoraPreview();
     });
     g("g-workflow")?.addEventListener("change", (e) => { s.workflow = e.target.value; });
     g("g-lora-toggle")?.addEventListener("click", (event) => {
@@ -825,6 +967,7 @@ export class GenerateView {
       if (!s.loras.size) return;
       s.loras.clear();
       this.renderLoraResults();
+      this.scheduleAutoLoraPreview();
       toast("已清除 LoRA 选择", "ok");
     });
     g("g-refresh-loras")?.addEventListener("click", async () => {
@@ -832,6 +975,7 @@ export class GenerateView {
         store.set("catalog", await api.catalog());
         s.loraVisible = 40;
         this.render();
+        this.scheduleAutoLoraPreview();
         toast("模型目录与 LoRA 库已更新", "ok");
       } catch (error) {
         toast("目录刷新失败：" + error.message, "err");
@@ -906,6 +1050,7 @@ export class GenerateView {
       this.cancelAutoLoraPreview();
       this.syncWorkflow();
       this.render();
+      this.scheduleAutoLoraPreview();
     }
     if (restoreFocus) {
       requestAnimationFrame(() => {
@@ -957,7 +1102,7 @@ export class GenerateView {
   /* ============ 任务 ============ */
   async submit() {
     const s = this.state;
-    if (s.job || s.submitting) return;
+    if (s.job || s.submitting || s.catalogRefreshing) return;
     const p = s.params || {};
     if (!(p.prompt || "").trim() && s.mode === "txt2img") {
       toast("请先填写提示词", "warn");
@@ -969,7 +1114,23 @@ export class GenerateView {
       return;
     }
     s.submitting = true;
+    const context = { ...this.autoLoraContext(), seq: s._autoPreviewSeq || 0 };
+    if (s.autoLoraBusy && this._autoPreviewPending) await this.waitForAutoLoraPreview();
+    if (!this.root?.isConnected || !this.sameAutoLoraContext(context) || context.seq !== (s._autoPreviewSeq || 0)) {
+      s.submitting = false;
+      if (this.root?.isConnected) {
+        const button = $("#g-submit", this.root);
+        if (button) { button.disabled = false; button.replaceChildren(ic("play"), "开始生成"); }
+        if (s.autoLoraPreviewDirty) this.scheduleAutoLoraPreview();
+        toast("提示词或模型已更改，请确认后再生成", "info");
+      }
+      return;
+    }
+    const previewReady = s.autoLoraPreviewReady && !s.autoLoraBusy
+      && this.sameAutoLoraContext(this._autoPreviewContext)
+      && this._autoPreviewContext.seq === s._autoPreviewSeq;
     this.cancelAutoLoraPreview();
+    if (previewReady) this._autoPreviewContext.seq = s._autoPreviewSeq;
     const payload = {
       mode: s.mode,
       prompt: (p.prompt || "").trim(),
@@ -984,7 +1145,7 @@ export class GenerateView {
     };
     // 只有预览请求已成功完成时才发送确认数组。请求仍在进行或失败时省略
     // 该字段，让后端规则匹配正常兜底；成功预览后 [] 才表示用户明确全删。
-    if (s.autoLoraPreviewReady && !s.autoLoraBusy) {
+    if (previewReady) {
       payload.auto_lora_confirmations = s.autoLoraMatches.map((m) => ({
         name: m.name || m.key || m.filename,
         // 只传真实的档案强度；缺省交给后端按 profile/族默认处理，
@@ -1009,10 +1170,13 @@ export class GenerateView {
       seed: s.seed,
       width: payload.width,
       height: payload.height,
+      mode: payload.mode,
+      family: payload.family,
+      workflow: payload.workflow,
     };
     // 保证 -1 随机时后端回传真实种子
     const btn = $("#g-submit", this.root);
-    if (btn) btn.disabled = true;
+    if (btn) { btn.disabled = true; btn.replaceChildren(ic("play"), "提交中…"); }
     try {
       const job = await api.submitJob(payload);
       s.job = job;
@@ -1028,6 +1192,7 @@ export class GenerateView {
         currentButton.disabled = !!s.job;
         if (!s.job) currentButton.replaceChildren(ic("play"), "开始生成");
       }
+      if (!s.job && s.autoLoraPreviewDirty && this.root?.isConnected) this.scheduleAutoLoraPreview();
     }
   }
 
@@ -1045,6 +1210,7 @@ export class GenerateView {
         s.job = null;
         store.setJobTally(0, 0);
         this.render();
+        if (s.autoLoraPreviewDirty) this.scheduleAutoLoraPreview();
       }
       toast("已取消本地等待", "ok");
     } catch (error) {
@@ -1114,6 +1280,7 @@ export class GenerateView {
       toast(job.error || "任务未完成", job.status === "failed" ? "err" : "warn");
       this.render();
     }
+    if (s.autoLoraPreviewDirty) this.scheduleAutoLoraPreview();
   }
 
   onJobError(err) {
@@ -1394,6 +1561,7 @@ export class GenerateView {
   }
 
   dispose() {
+    this.active = false;
     this._uploadToken = (this._uploadToken || 0) + 1;
     this._canvasZoomCleanup?.();
     this.cancelAutoLoraPreview();

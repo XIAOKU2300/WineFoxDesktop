@@ -50,6 +50,9 @@ def local_lora_profile(path: Path, relative_name: str, family: str) -> tuple[str
         civitai = raw.get("civitai") if isinstance(raw.get("civitai"), dict) else {}
         if data.get("name"):
             metadata["modelspec.title"] = data["name"]
+        description = data.get("description") or civitai.get("description")
+        if description:
+            metadata["description"] = description
         for field in ("aliases", "character", "trigger_words", "activation_tags", "baseModel"):
             if field in data:
                 metadata[field] = data[field]
@@ -63,8 +66,6 @@ def local_lora_profile(path: Path, relative_name: str, family: str) -> tuple[str
                 metadata["trainedWords"] = words
     parsed = profile_from_comfy_metadata(relative_name, metadata, default_family=family)
     if parsed is None:
-        if not metadata:
-            return family, None
         profile = {"lora": relative_name, "character": str(metadata.get("modelspec.title") or path.stem), "trigger_words": []}
     else:
         family, profile = parsed
@@ -75,6 +76,9 @@ def local_lora_profile(path: Path, relative_name: str, family: str) -> tuple[str
     })
     if metadata.get("character"):
         profile["character"] = str(metadata["character"])
+    from .lora_profile_refine import offline_profile, refinement_input
+    profile["refine_input"] = refinement_input(profile, metadata)
+    profile = offline_profile(profile)
     return family, profile
 
 

@@ -497,6 +497,40 @@ async def handle_lora_library_scan_local(request: web.Request) -> web.Response:
         raise AppError(503, "lora_library_not_configured", "本地 LoRA 库服务未配置")
     return _json(await engine.lora_library_scan_local())
 
+def _refine_engine(request: web.Request):
+    engine = _ctx(request).get("engine")
+    if engine is None or not hasattr(engine, "lora_library_refine"):
+        raise AppError(503, "lora_refine_not_configured", "中文别名服务尚未就绪")
+    return engine
+
+
+async def handle_lora_library_refine(request: web.Request) -> web.Response:
+    engine = _refine_engine(request)
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise ValidationError("补全请求必须是 JSON 对象")
+    ids = body.get("asset_ids")
+    family = body.get("family")
+    missing_only = body.get("missing_only", False)
+    if ids is not None and (
+        not isinstance(ids, list) or len(ids) > 2000
+        or any(type(value) is not int or value <= 0 for value in ids)
+    ):
+        raise ValidationError("请选择有效的 LoRA，单次最多 2000 个")
+    if family is not None and (not isinstance(family, str) or family not in {"anima", "illustrious"}):
+        raise ValidationError("模型族必须是 anima 或 illustrious")
+    if not isinstance(missing_only, bool):
+        raise ValidationError("缺少中文名筛选必须是布尔值")
+    return _json(engine.lora_library_refine(asset_ids=ids, family=family, missing_only=missing_only), status=202)
+
+
+async def handle_lora_library_refine_job(request: web.Request) -> web.Response:
+    return _json(_refine_engine(request).lora_library_refine_job(request.match_info["job_id"]))
+
+
+async def handle_lora_library_refine_cancel(request: web.Request) -> web.Response:
+    return _json(_refine_engine(request).lora_library_refine_cancel(request.match_info["job_id"]))
+
 
 # ---------------- uploads ----------------
 
@@ -905,6 +939,9 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post("/api/v1/lora/bridge/probe", handle_probe_lora_bridge)
     app.router.add_post("/api/v1/lora/test-connection", handle_test_lora_connection)
     app.router.add_get("/api/v1/lora/library", handle_lora_library_list)
+    app.router.add_post("/api/v1/lora/library/refine", handle_lora_library_refine)
+    app.router.add_get("/api/v1/lora/library/refine/{job_id}", handle_lora_library_refine_job)
+    app.router.add_post("/api/v1/lora/library/refine/{job_id}/cancel", handle_lora_library_refine_cancel)
     app.router.add_get("/api/v1/lora/library/{id}", handle_lora_library_get)
     app.router.add_patch("/api/v1/lora/library/{id}", handle_lora_library_update)
     app.router.add_post("/api/v1/lora/library/{id}/quarantine", handle_lora_library_quarantine)

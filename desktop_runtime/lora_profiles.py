@@ -30,6 +30,7 @@ _PLUGIN_IDS = (
     "astrbot_plugin_comfyui",
 )
 _FAMILIES = (MODEL_FAMILY_ANIMA, MODEL_FAMILY_ILLUSTRIOUS)
+PROMPT_MATCH_LIMIT = 2000
 _MAX_PROFILE_BYTES = 8 * 1024 * 1024
 _AUTO_CACHE_PATH = Path("cache") / "lora_profiles_metadata.json"
 _AUTO_CACHE_SCHEMA = 1
@@ -508,7 +509,7 @@ def resolve_prompt_loras(
     excluded = tuple(excluded_keys)
     available = LoraNameIndex(name for name in inventory if not lora_is_excluded(name, excluded))
     # 静默自动注入只认精确命中：模糊匹配的近似词不该替用户决定用哪个 LoRA。
-    matched = service.match(text, family=family, limit=3, include_fuzzy=False)
+    matched = service.match(str(text or "")[:PROMPT_MATCH_LIMIT], family=family, limit=3, include_fuzzy=False)
     candidates = matched.matches if matched.multi else matched.matches[:1]
     selected: list[dict[str, Any]] = []
     triggers: list[str] = []

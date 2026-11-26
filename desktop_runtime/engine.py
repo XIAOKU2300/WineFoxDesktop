@@ -34,7 +34,7 @@ from winefox_core.storage import (
 )
 from winefox_core.storage_models import json_dumps, json_loads, utcnow_iso, validate_public_json
 from winefox_core.prompt_service import PromptService
-from winefox_core.lora_service import LoraService, normalize_lora_key
+from winefox_core.lora_service import LoraService, LoraSelection, normalize_lora_key
 from winefox_core.lora_binding import LoraNameIndex, lora_is_excluded, lora_path_key
 from winefox_core.lora_prompt import filter_reference_tags
 from winefox_core.workflow_service import WorkflowEntry, WorkflowService
@@ -42,9 +42,10 @@ from winefox_core.workflow_service import WorkflowEntry, WorkflowService
 from .config_adapter import DesktopConfigAdapter
 from .llm_client import OpenAICompatibleLLMClient, resolve_provider
 from .lora_download import LoraDownloadService
-from .lora_library import LoraLibraryService
+from .lora_library import LoraLibraryService, MATCH_REASONS
 from .lora_llm_match import LoraLlmMatchService
 from .lora_preview import LoraPreviewService
+from .lora_profile_refine import LoraProfileRefineService
 from . import net_env
 from .lora_profiles import (
     AutoLoraResolution,
@@ -54,7 +55,6 @@ from .lora_profiles import (
     lora_metadata_cache_key,
     merge_prompt_tags,
     profile_from_comfy_metadata,
-    resolve_prompt_loras,
     resolve_selected_lora_prompt,
 )
 from .upload_store import FileUploadStore
@@ -191,6 +191,10 @@ class DesktopEngine:
                 str((self.config.snapshot().get("lora_download") or {}).get("proxy") or "")
             ),
         )
+        self.lora_profile_refiner = LoraProfileRefineService(
+            db=database, config=self.config, data_root=self.data_root,
+            on_profiles_changed=self._on_lora_profiles_changed,
+        )
         self.lora_download = LoraDownloadService(
             db=database,
             config=self.config,
@@ -199,6 +203,7 @@ class DesktopEngine:
             on_installed=self._after_lora_installed,
             search_service_factory=self._lora_search_service_factory,
             preview_service=self.lora_preview,
+            profile_refiner=self.lora_profile_refiner,
         )
         self._disabled_lora_keys: set[str] = set()
         self._reload_disabled_lora_keys()
@@ -217,6 +222,7 @@ class DesktopEngine:
             llm_service=self._lora_llm_match,
             preview_service=self.lora_preview,
             civitai_client_factory=self._civitai_client_for_library,
+            profile_refiner=self.lora_profile_refiner,
         )
 
     def _civitai_client_for_library(self, **kwargs):
@@ -493,6 +499,11 @@ class DesktopEngine:
             and not lora_is_excluded(profile.lora_name, excluded)
         }
         profile_names = LoraNameIndex(profiles)
+        other_family_names = {
+            lora_path_key(profile.lora_name)
+            for other in ("illustrious", "anima") if other != family
+            for profile in self.lora_service.profiles_for(other).values()
+        }
         selected: list[dict[str, Any]] = []
         triggers: list[str] = []
         evidence: list[dict[str, Any]] = []
@@ -504,21 +515,17 @@ class DesktopEngine:
             if not actual:
                 continue
             profile = profiles.get(profile_names.resolve(actual))
+            if profile is None and lora_path_key(actual) in other_family_names:
+                continue
             if any(entry["name"] == actual for entry in selected):
                 continue
             entry: dict[str, Any] = {"id": actual, "name": actual}
             if profile is not None:
-                # profile 未配置强度时给族默认值，None 直传会让 workflow 构建崩溃
-                entry["strength_model"] = (
-                    profile.strength_model
-                    if profile.strength_model is not None
-                    else 0.75
+                defaults = self.lora_service.resolve_strengths(
+                    LoraSelection(key=profile.key, lora_name=actual, family=family), family=family,
                 )
-                entry["strength_clip"] = (
-                    profile.strength_clip
-                    if profile.strength_clip is not None
-                    else 0.70
-                )
+                entry["strength_model"] = defaults.strength_model
+                entry["strength_clip"] = defaults.strength_clip
                 triggers.extend(profile.trigger_words)
                 evidence.append(profile.to_dict())
             else:
@@ -551,7 +558,48 @@ class DesktopEngine:
                 "multi": len(selected) > 1,
                 "source": "confirmed",
                 "matches": evidence,
+                "reason": "",
+                "suggestions": [],
             },
+        )
+
+    async def _resolve_auto_loras(self, prompt: str, family: str, inventory_names: Iterable[str]) -> AutoLoraResolution:
+        preview = await self.lora_library.resolve_for_prompt(prompt, family=family, allow_llm=True)
+        inventory = LoraNameIndex(inventory_names)
+        eligible = []
+        suggestions = []
+        reasons = []
+        for item in preview["matches"]:
+            name = inventory.resolve(item.get("name"))
+            if not name:
+                reasons.append("ambiguous" if inventory.ambiguous(item.get("name")) else "not_in_inventory")
+                continue
+            if lora_is_excluded(name, self._disabled_lora_keys):
+                reasons.append("disabled")
+                continue
+            candidate = {**item, "name": name}
+            if candidate.get("match_kind") == "exact":
+                eligible.append(candidate)
+            else:
+                suggestions.append(candidate)
+        candidates = eligible[:3] if preview.get("multi") else eligible[:1]
+        applied = self._apply_auto_lora_confirmations(candidates, family, inventory_names)
+        metadata = dict(applied.metadata) if applied else {"family": family, "multi": False, "matches": []}
+        metadata.update({
+            "source": "auto_exact" if applied else "none",
+            "suggestions": suggestions,
+            "revision": preview.get("revision"),
+        })
+        reason = "" if applied else (
+            reasons[0] if reasons else ("confirmation_required" if suggestions else preview.get("reason", "no_candidates"))
+        )
+        metadata.update({"reason": reason, "reason_text": MATCH_REASONS.get(reason, ""), "reasons": reasons})
+        if preview.get("cross_family_suggestion"):
+            metadata["cross_family_suggestion"] = preview["cross_family_suggestion"]
+        return AutoLoraResolution(
+            loras=applied.loras if applied else (),
+            triggers=applied.triggers if applied else (),
+            metadata=metadata,
         )
 
     async def start(self) -> None:
@@ -592,7 +640,13 @@ class DesktopEngine:
 
     async def stop(self) -> None:
         self._accepting = False
+        background_tasks = list(getattr(self, "_bg_tasks", ()))
+        for task in background_tasks:
+            task.cancel()
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
         await self.lora_download.stop()
+        await self.lora_profile_refiner.stop()
         # 释放 civitai_api 的共享 HTTP 会话，避免关停时报 unclosed session。
         try:
             from civitai_api import close_shared_api_sessions
@@ -880,7 +934,7 @@ class DesktopEngine:
             app_events=self.app_event_store,
         )
         if processed:
-            self._reload_lora_profiles()
+            self._on_lora_profiles_changed()
         try:
             from winefox_core.storage import LoraProfileStore
 
@@ -899,11 +953,24 @@ class DesktopEngine:
         """扫描本机 LoRA 目录，把已有权重文件登记进本地库（幂等）。"""
         return await self.lora_library.scan_local_dir()
 
+    def lora_library_refine(self, *, asset_ids=None, family=None, missing_only=False) -> dict[str, Any]:
+        return self.lora_library.refine_profiles(asset_ids=asset_ids, family=family, missing_only=missing_only)
+
+    def lora_library_refine_job(self, job_id: str) -> dict[str, Any]:
+        try:
+            return self.lora_profile_refiner.get_job(job_id)
+        except KeyError as exc:
+            raise AppError(404, "LORA_REFINE_NOT_FOUND", "中文别名补全任务不存在") from exc
+
+    def lora_library_refine_cancel(self, job_id: str) -> dict[str, Any]:
+        self.lora_library_refine_job(job_id)
+        return self.lora_profile_refiner.cancel(job_id)
+
     async def _after_lora_installed(self) -> None:
         self._last_probe = None
         self._last_probe_at = 0.0
         self._lora_metadata_attempted.clear()
-        self._reload_lora_profiles()
+        self._on_lora_profiles_changed()
         try:
             await self.probe_comfyui({"force": True})
         except Exception as exc:
@@ -1008,7 +1075,7 @@ class DesktopEngine:
                                     _redact_diagnostic_text(exc),
                                 )
                     generated_count += sum(len(items) for items in generated.values())
-                    self._reload_lora_profiles()
+                    self._on_lora_profiles_changed()
             logger.info(
                 "Loaded %d high-confidence LoRA profiles from ComfyUI metadata",
                 generated_count,
@@ -1167,6 +1234,10 @@ class DesktopEngine:
                     item["name"] = actual_name
                     item["id"] = actual_name
                 execution_payload["loras"] = selected_loras
+                auto_lora = AutoLoraResolution(
+                    loras=tuple(selected_loras), triggers=(),
+                    metadata={"family": requested_family, "source": "manual", "matches": selected_loras, "suggestions": [], "reason": ""},
+                )
             elif isinstance(payload.get("auto_lora_confirmations"), list):
                 # 前端已预览并确认/移除：以确认列表为准（空数组 = 全部移除不应用）。
                 auto_lora = self._apply_auto_lora_confirmations(
@@ -1176,16 +1247,38 @@ class DesktopEngine:
                 )
                 if auto_lora is not None and auto_lora.loras:
                     execution_payload["loras"] = list(auto_lora.loras)
+                elif auto_lora is None:
+                    reason = "removed" if not payload["auto_lora_confirmations"] else "not_in_inventory"
+                    for item in payload["auto_lora_confirmations"]:
+                        if not isinstance(item, dict):
+                            continue
+                        name = item.get("name") or item.get("id") or item.get("lora_name")
+                        if lora_is_excluded(name, self._disabled_lora_keys):
+                            reason = "disabled"
+                            break
+                        if any(
+                            lora_path_key(profile.lora_name) == lora_path_key(name)
+                            for other in ("anima", "illustrious") if other != str(payload.get("family") or "illustrious")
+                            for profile in self.lora_service.profiles_for(other).values()
+                        ):
+                            reason = "family_mismatch"
+                            break
+                    auto_lora = AutoLoraResolution(
+                        loras=(), triggers=(),
+                        metadata={"family": str(payload.get("family") or "illustrious"), "source": "none",
+                                  "matches": [], "suggestions": [], "reason": reason, "reason_text": MATCH_REASONS[reason]},
+                    )
             else:
-                auto_lora = resolve_prompt_loras(
-                    self.lora_service,
+                auto_lora = await self._resolve_auto_loras(
                     raw_prompt,
                     str(payload.get("family") or "illustrious"),
                     inventory.loras,
-                    excluded_keys=self._disabled_lora_keys,
                 )
                 if auto_lora.loras:
                     execution_payload["loras"] = list(auto_lora.loras)
+            prompt_result.meta["auto_lora"] = auto_lora.metadata if auto_lora else {
+                "source": "none", "reason": "no_candidates", "suggestions": [],
+            }
             if execution_payload.get('loras'):
                 injection = resolve_selected_lora_prompt(
                     self.lora_service, str(payload.get('family') or 'illustrious'),
@@ -1597,6 +1690,7 @@ class DesktopEngine:
             "seed": execution_payload.get("seed"),
             "sampling": workflow_sampling_summary(workflow) if workflow is not None else "",
             "lora_injection": prompt_result.meta.get('lora_injection'),
+            "auto_lora": prompt_result.meta.get("auto_lora", {"source": "none", "reason": "no_candidates", "suggestions": []}),
         }
         try:
             row = self.db.connection.execute(
