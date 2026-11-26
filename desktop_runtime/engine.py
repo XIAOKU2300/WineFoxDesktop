@@ -1190,8 +1190,13 @@ class DesktopEngine:
     async def character_thumbnail(self, tag: str) -> tuple[str, bytes] | None:
         return await self.character_catalog.thumbnail(tag)
 
-    async def characters_test(self, *, base_url: str | None = None) -> dict[str, Any]:
-        return await self.character_catalog.test_connection(base_url=base_url)
+    async def characters_test(
+        self, *, base_url: str | None = None, base_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        return await self.character_catalog.test_connection(base_url=base_url, base_urls=base_urls)
+
+    def characters_source_status(self) -> dict[str, Any]:
+        return self.character_catalog.source_status()
 
     def characters_clear_cache(self) -> dict[str, Any]:
         return self.character_catalog.clear_cache()
@@ -2656,6 +2661,7 @@ class DesktopEngine:
                 "lora_profiles": self.loaded_lora_profiles.count,
                 "status": "ok" if connected and image_workflows and checkpoint_count else "warn",
             },
+            "character_sources": self.characters_source_status(),
             "queue": {"busy": self.busy(), "tasks": self.task_count()},
             "config_health": config_health,
             "checks": config_health,

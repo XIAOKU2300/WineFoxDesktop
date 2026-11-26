@@ -344,7 +344,7 @@ class CharacterCatalogTests(unittest.IsolatedAsyncioTestCase):
         result = await self.service.recognize("未收录名字 在海边")
         self.assertEqual(result["matches"], [])
         self.assertTrue(result["degraded"])
-        self.assertEqual(result["reason"], "offline")
+        self.assertEqual(result["reason"], "proxy_required")
 
     async def test_disabled_and_generic_prompt_do_not_call_source_or_ai(self):
         for prompt in ("1girl, green hair, white shirt", "一个白发女孩 在海边"):
@@ -548,7 +548,7 @@ class CharacterCatalogTests(unittest.IsolatedAsyncioTestCase):
             response({}, status=429), response({}, status=429), response([]),
         ])
         self.service._sleep = AsyncMock()
-        self.assertTrue((await self.service.test_connection())["ok"])
+        self.assertTrue((await self.service.test_connection(base_url="https://safebooru.donmai.us"))["ok"])
         self.assertEqual(self.service._requester.await_count, 3)
         waits = [call.args[0] for call in self.service._sleep.call_args_list]
         self.assertEqual(waits, [0.5, 1.0])

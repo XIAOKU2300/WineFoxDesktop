@@ -123,6 +123,7 @@ export const api = {
   characterSearch: ({ q = "", limit = 30 } = {}, options = {}) => request("/characters", { ...options, query: { q, limit } }),
   characterUpdate: (tag, patch, options = {}) => request(`/characters/${encodeURIComponent(tag)}`, { ...options, method: "PATCH", body: JSON.stringify(patch) }),
   characterTest: (payload = {}, options = {}) => request("/characters/test", { ...options, method: "POST", body: JSON.stringify(payload) }),
+  characterSources: (options = {}) => request("/characters/sources", options),
   characterClearCache: (payload, options = {}) => request("/characters/cache/clear", { ...options, method: "POST", body: JSON.stringify(payload) }),
 
   /* ---- 环境中心（ComfyUI setup，冻结接口，见 docs/desktop_setup_migration.md） ---- */

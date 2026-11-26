@@ -134,6 +134,21 @@ export class DiagnosticsView {
     ]);
     body.append(grid);
 
+    const sources = d.character_sources?.sources;
+    if (Array.isArray(sources) && sources.length) {
+      body.append(el("div", { class: "section-card" }, [
+        el("div", { class: "sec-head" }, [el("h3", {}, "角色数据源")]),
+        el("div", { class: "sec-body" }, [
+          el("ul", { class: "character-source-list" }, sources.map((source) => el("li", {}, [
+            el("span", {}, esc(source.base_url)),
+            el("span", { class: "text-muted" }, esc(source.checked_at
+              ? `${source.status_code ?? "无响应"} · ${new Date(source.checked_at).toLocaleString()}`
+              : "未检测")),
+          ]))),
+        ]),
+      ]));
+    }
+
     if (failures.length) {
       const visibleFailures = failures.slice(0, 16);
       body.append(

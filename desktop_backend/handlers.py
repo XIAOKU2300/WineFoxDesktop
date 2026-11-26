@@ -671,18 +671,29 @@ async def handle_character_thumbnail(request: web.Request) -> web.Response:
 
 
 async def handle_characters_test(request: web.Request) -> web.Response:
-    from desktop_runtime.character_catalog import validate_base_url
+    from desktop_runtime.character_catalog import validate_base_url, validate_source_urls
 
     body = await _json_body(request, required=False)
     if body is not None and not isinstance(body, dict):
         raise ValidationError("测试连接请求体必须是 JSON 对象")
+    engine = _character_engine(request)
+    if "base_urls" in (body or {}):
+        try:
+            base_urls = validate_source_urls(body["base_urls"])
+        except ValueError:
+            raise ValidationError("角色数据源必须是受支持的官方 HTTPS 地址") from None
+        return _json(await engine.characters_test(base_urls=base_urls))
     base_url = (body or {}).get("base_url")
     if base_url is not None:
         try:
             base_url = validate_base_url(base_url)
         except (TypeError, ValueError):
             raise ValidationError("角色数据源必须是受支持的官方 HTTPS 地址") from None
-    return _json(await _character_engine(request).characters_test(base_url=base_url))
+    return _json(await engine.characters_test(base_url=base_url))
+
+
+async def handle_characters_source_status(request: web.Request) -> web.Response:
+    return _json(_character_engine(request).characters_source_status())
 
 
 async def handle_characters_clear_cache(request: web.Request) -> web.Response:
@@ -1119,6 +1130,7 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post("/api/v1/characters/preview", handle_characters_preview)
     app.router.add_get("/api/v1/characters", handle_characters_search)
     app.router.add_post("/api/v1/characters/test", handle_characters_test)
+    app.router.add_get("/api/v1/characters/sources", handle_characters_source_status)
     app.router.add_post("/api/v1/characters/cache/clear", handle_characters_clear_cache)
     app.router.add_patch("/api/v1/characters/{tag}", handle_characters_update)
     app.router.add_get("/api/v1/characters/{tag}/thumbnail", handle_character_thumbnail)

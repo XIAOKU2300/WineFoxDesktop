@@ -98,22 +98,26 @@ def _lora_download_patch(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def _character_settings_patch(value: Any) -> dict[str, Any]:
-    from .character_catalog import validate_base_url
+    from .character_catalog import validate_base_url, validate_source_urls
 
-    allowed = {"enabled", "base_url", "appearance_default"}
+    allowed = {"enabled", "base_url", "base_urls", "appearance_default"}
     if not isinstance(value, dict) or set(value) - allowed:
         raise AppError(422, "CONFIG_INVALID", "角色识别设置格式无效")
     cleaned = {}
-    for key, item in value.items():
-        if key in {"enabled", "appearance_default"}:
+    for key in ("enabled", "appearance_default"):
+        if key in value:
+            item = value[key]
             if not isinstance(item, bool):
                 raise AppError(422, "CONFIG_INVALID", "角色识别开关必须是布尔值")
             cleaned[key] = item
-        else:
-            try:
-                cleaned[key] = validate_base_url(item)
-            except (ValueError, TypeError):
-                raise AppError(422, "CONFIG_INVALID", "角色数据源必须是受支持的官方 HTTPS 地址") from None
+    try:
+        legacy_url = validate_base_url(value["base_url"]) if "base_url" in value else None
+        sources = value.get("base_urls", [legacy_url] if legacy_url else None)
+        if sources is not None or "base_urls" in value:
+            cleaned["base_urls"] = list(validate_source_urls(sources))
+            cleaned["base_url"] = cleaned["base_urls"][0]
+    except ValueError:
+        raise AppError(422, "CONFIG_INVALID", "角色数据源必须是受支持的官方 HTTPS 地址") from None
     return cleaned
 
 
@@ -198,7 +202,7 @@ class DesktopConfigAdapter:
             "consents": {"adult_content": ""},
             "character_recognition": {
                 "enabled": True,
-                "base_url": "https://safebooru.donmai.us",
+                **_character_settings_patch({"base_url": "https://danbooru.donmai.us"}),
                 "appearance_default": False,
             },
         }

@@ -283,7 +283,8 @@ test("T4 character settings persist the source and both independent toggles", as
   env.api.saveSettings = async (patch) => { saved = patch; return patch; };
   await view.saveSection("character_recognition");
   assert.deepEqual(plain(saved), {
-    character_recognition: { enabled: false, appearance_default: true, base_url: "https://safebooru.donmai.us" },
+    character_recognition: { enabled: false, appearance_default: true,
+      base_urls: ["https://safebooru.donmai.us", "https://danbooru.donmai.us"] },
   });
 });
 

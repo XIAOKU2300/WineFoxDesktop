@@ -201,17 +201,32 @@ class T4CharacterConfigTests(unittest.IsolatedAsyncioTestCase):
         self.secrets = SecretStore(backend=MemorySecretBackend())
         self.config = DesktopConfigAdapter(self.root, self.secrets)
 
-    async def test_defaults_are_enabled_safe_source_and_no_automatic_appearance(self):
+    async def test_defaults_are_enabled_official_sources_and_no_automatic_appearance(self):
         settings = self.config.snapshot()["character_recognition"]
         self.assertEqual(settings, {
-            "enabled": True, "base_url": "https://safebooru.donmai.us", "appearance_default": False,
+            "enabled": True, "base_url": "https://danbooru.donmai.us", "appearance_default": False,
+            "base_urls": ["https://danbooru.donmai.us", "https://safebooru.donmai.us"],
         })
 
     async def test_character_settings_persist_across_restart(self):
         patch = {"enabled": False, "base_url": "https://danbooru.donmai.us", "appearance_default": True}
         await self.config.patch_settings({"character_recognition": patch})
         reloaded = DesktopConfigAdapter(self.root, self.secrets)
-        self.assertEqual(reloaded.snapshot()["character_recognition"], patch)
+        self.assertEqual(reloaded.snapshot()["character_recognition"], {
+            **patch, "base_urls": ["https://danbooru.donmai.us", "https://safebooru.donmai.us"],
+        })
+
+    async def test_legacy_single_source_is_migrated_on_read_and_new_list_is_validated(self):
+        self.config._desktop_path.write_text(json.dumps({
+            "character_recognition": {"base_url": "https://safebooru.donmai.us/", "enabled": False},
+        }), encoding="utf-8")
+        reloaded = DesktopConfigAdapter(self.root, self.secrets)
+        result = reloaded.snapshot()["character_recognition"]
+        self.assertEqual(result["base_urls"], ["https://safebooru.donmai.us", "https://danbooru.donmai.us"])
+        self.assertFalse(result["enabled"])
+        for invalid in ([], "https://danbooru.donmai.us", ["https://danbooru.donmai.us", "https://example.test"]):
+            with self.subTest(invalid=invalid), self.assertRaises(AppError):
+                await reloaded.patch_settings({"character_recognition": {"base_urls": invalid}})
 
     async def test_settings_handler_invalidates_character_queries_only_after_relevant_success(self):
         engine = SimpleNamespace(characters_settings_changed=Mock())
@@ -310,7 +325,7 @@ class T4CharacterConfigTests(unittest.IsolatedAsyncioTestCase):
                 await self.config.patch_settings({"character_recognition": {"base_url": value}})
             self.assertEqual(caught.exception.status, 422)
         self.assertEqual(
-            self.config.snapshot()["character_recognition"]["base_url"], "https://safebooru.donmai.us",
+            self.config.snapshot()["character_recognition"]["base_url"], "https://danbooru.donmai.us",
         )
 
 

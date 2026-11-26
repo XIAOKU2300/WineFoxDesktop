@@ -1532,6 +1532,15 @@ html[data-motion="reduce"] .quickdraw-view .qd-progress i { transition: none; }
 .settings-nav button:hover { background: var(--primary-soft); }
 .settings-nav button[aria-current="true"] { background: var(--primary-soft); color: var(--primary); }
 .settings-main { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.character-source-list { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.character-source-list li {
+  display: flex; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--hairline);
+  overflow-wrap: anywhere;
+}
+.character-source-list .text-success { color: var(--success); }
+.character-source-list .text-danger { color: var(--danger); }
+#s-character-status .btn { margin-inline-start: var(--sp-2); }
 
 /* 密钥状态行 */
 .secret-row {

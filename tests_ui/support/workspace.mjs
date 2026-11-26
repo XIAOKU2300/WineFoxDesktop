@@ -22,9 +22,15 @@ export class Element {
     if (["checked", "disabled", "hidden", "open"].includes(name)) this[name] = true;
   }
   getAttribute(name) { return this.attrs[name] ?? null; }
-  append(...nodes) { nodes.forEach((node) => { node.parentNode = this; this.children.push(node); }); }
+  append(...nodes) {
+    nodes.forEach((item) => {
+      const node = typeof item === "string" ? { nodeType: 3, textContent: item } : item;
+      node.parentNode = this;
+      this.children.push(node);
+    });
+  }
   prepend(...nodes) { this.children.unshift(...nodes); }
-  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  replaceChildren(...nodes) { this.children = []; delete this._text; this.append(...nodes); }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((node) => node !== this); }
   replaceWith(node) {
     if (!this.parentNode) return;

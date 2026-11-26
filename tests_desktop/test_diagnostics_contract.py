@@ -60,6 +60,13 @@ class DiagnosticsContractTests(unittest.IsolatedAsyncioTestCase):
         engine._current_job_id = None
         engine._queue = _Queue()
         engine.lora_download = SimpleNamespace(active_count=lambda: 0)
+        engine.character_catalog = SimpleNamespace(source_status=lambda: {
+            "active_source": "https://danbooru.donmai.us",
+            "sources": [{
+                "base_url": "https://danbooru.donmai.us", "status_code": 200,
+                "checked_at": "2026-11-26T00:00:00+00:00", "reason": "",
+            }],
+        })
         engine.probe_comfyui = AsyncMock(return_value={
             "online": True,
             "server": "http://127.0.0.1:8188",
@@ -98,6 +105,9 @@ class DiagnosticsContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["catalog"]["compatible_workflows"], 1)
             self.assertEqual(result["catalog"]["checkpoints"], 1)
             self.assertEqual(result["catalog"]["loras"], 2)
+            character_source = _normalize_diagnostics_contract(result)["character_sources"]["sources"][0]
+            self.assertEqual(character_source["status_code"], 200)
+            self.assertEqual(character_source["checked_at"], "2026-11-26T00:00:00+00:00")
             exported = "\n".join(result["log_tail"]["lines"])
             self.assertNotIn(secret, exported)
             self.assertNotIn("C:\\Users\\Example", exported)

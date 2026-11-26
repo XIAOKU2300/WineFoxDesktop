@@ -7,6 +7,11 @@ import { api } from "../api.js";
 import { store } from "../store.js";
 
 const CHARACTER_SOURCE_ERROR = "角色数据源仅支持 https://safebooru.donmai.us 或 https://danbooru.donmai.us";
+const CHARACTER_SOURCES = ["https://danbooru.donmai.us", "https://safebooru.donmai.us"];
+const CHARACTER_SOURCE_REASONS = {
+  forbidden: "访问被拒绝（403）", timeout: "连接超时", connection_failed: "无法连接",
+  rate_limited: "访问过于频繁（429）", invalid_response: "响应格式无效",
+};
 function characterSourceUrl(value) {
   try {
     const parsed = new URL(String(value || "").trim());
@@ -72,7 +77,7 @@ export class SettingsView {
       ]),
       el("div", { class: "settings-layout" }, [
         el("nav", { class: "settings-nav", "aria-label": "设置分类" }, [
-          ["comfyui", "ComfyUI 连接"], ["tls", "TLS"], ["auth", "认证与密钥"], ["ai_provider", "AI 提供商"], ["character_recognition", "角色识别"], ["lora", "LoRA"], ["defaults", "默认参数"], ["ui", "界面"], ["about", "关于与更新"],
+          ["comfyui", "ComfyUI 连接"], ["tls", "TLS"], ["auth", "认证与密钥"], ["ai_provider", "AI 提供商"], ["character_recognition", "角色识别"], ["lora", "网络与 LoRA"], ["defaults", "默认参数"], ["ui", "界面"], ["about", "关于与更新"],
         ].map(([id, label]) => {
           const b = el("button", { type: "button", "aria-current": this.section === id ? "true" : "false", dataset: { sec: id } }, esc(label));
           b.addEventListener("click", () => this.activateSection(id));
@@ -123,9 +128,11 @@ export class SettingsView {
       body.replaceChildren(...nodes);
       this.attachSaveButtons();
       if (this.section === "about") this.bindAboutEvents();
+      if (this.section === "character_recognition") void this.refreshCharacterSources();
       return;
     }
     body.replaceChildren(...nodes.filter(Boolean));
+    if (this.section === "character_recognition") void this.refreshCharacterSources();
   }
 
   input(id, value, opts = {}) {
@@ -885,9 +892,11 @@ export class SettingsView {
           el("span", {}, "启用角色识别"),
         ]),
         el("div", { class: "field" }, [
-          el("label", { for: "s-character-base-url" }, "角色数据源"),
-          this.input("s-character-base-url", settings.base_url || "https://safebooru.donmai.us", { type: "url", autocomplete: "off", spellcheck: "false" }),
+          el("label", { for: "s-character-base-url" }, "首选角色数据源"),
+          this.input("s-character-base-url", settings.base_urls?.[0] || settings.base_url || CHARACTER_SOURCES[0], { type: "url", autocomplete: "off", spellcheck: "false" }),
         ]),
+        el("div", { id: "s-character-active", class: "text-sm text-muted" }, "当前使用：尚未连接"),
+        el("ol", { id: "s-character-sources", class: "character-source-list" }),
         el("label", { class: "row gap-2" }, [
           el("input", { id: "s-character-appearance", type: "checkbox", checked: settings.appearance_default === true }),
           el("span", {}, "默认补全角色外貌"),
@@ -896,16 +905,66 @@ export class SettingsView {
           el("button", { id: "s-character-test", class: "btn btn-sm", type: "button", onclick: () => this.testCharacterConnection() }, [ic("link"), "测试连接"]),
           el("button", { id: "s-character-clear", class: "btn btn-sm", type: "button", onclick: () => this.confirmClearCharacterCache() }, [ic("trash"), "清空缓存"]),
         ]),
-        el("p", { id: "s-character-status", class: "text-sm text-muted", role: "status" }),
+        el("div", { id: "s-character-status", class: "text-sm text-muted", role: "status" }),
       ]),
     ])];
+  }
+
+  characterSourceOrder() {
+    const preferred = characterSourceUrl($("#s-character-base-url", this.root)?.value);
+    return preferred ? [preferred, ...CHARACTER_SOURCES.filter((source) => source !== preferred)] : [];
+  }
+
+  async refreshCharacterSources() {
+    const sources = this.characterSourceOrder();
+    const target = $("#s-character-sources", this.root);
+    if (!target) return;
+    this.renderCharacterSources({ sources: sources.map((base_url) => ({ base_url })) });
+    try {
+      const result = await withDeadline((signal) => api.characterSources({ signal }), 6000, "读取数据源超时");
+      if (target === $("#s-character-sources", this.root) && !this.characterTesting) this.renderCharacterSources(result);
+    } catch { /* The configured list stays visible when the backend is unavailable. */ }
+  }
+
+  renderCharacterSources(result) {
+    const list = $("#s-character-sources", this.root);
+    const active = $("#s-character-active", this.root);
+    const status = $("#s-character-status", this.root);
+    if (active) active.textContent = `当前使用：${result?.active_source || "尚未连接"}`;
+    if (list && Array.isArray(result?.sources)) {
+      list.replaceChildren(...result.sources.map((item) => {
+        const checked = Boolean(item.checked_at) || typeof item.ok === "boolean";
+        const message = !checked ? "未检测" : item.reason
+          ? (CHARACTER_SOURCE_REASONS[item.reason] || (item.status_code ? `请求失败（${item.status_code}）` : "暂不可用"))
+          : "连接正常";
+        return el("li", {}, [
+          el("span", {}, item.base_url),
+          el("span", { class: checked ? (item.reason ? "text-danger" : "text-success") : "text-muted" },
+            `${checked ? (item.reason ? "✗ " : "✓ ") : ""}${message}`),
+        ]);
+      }));
+    }
+    if (!status) return;
+    if (result?.reason === "proxy_required") {
+      status.replaceChildren(
+        el("span", {}, "无法连接角色数据源，国内网络通常需要在设置的网络选项中配置代理。"),
+        el("button", { id: "s-character-proxy", class: "btn btn-sm", type: "button",
+          onclick: () => this.activateSection("lora") }, [ic("link"), "设置 · 网络"]),
+      );
+    } else if (result?.reason === "forbidden") {
+      status.textContent = "角色数据源拒绝访问，仍可使用本地记录";
+    } else if (result?.ok === true) {
+      status.textContent = "角色数据源连接正常";
+    } else if (result?.reason || result?.ok === false) {
+      status.textContent = "角色数据源不可用，仍可使用本地记录";
+    }
   }
 
   async testCharacterConnection() {
     if (this.characterTesting) return;
     const status = $("#s-character-status", this.root);
-    const base_url = characterSourceUrl($("#s-character-base-url", this.root)?.value);
-    if (!base_url) {
+    const base_urls = this.characterSourceOrder();
+    if (!base_urls.length) {
       if (status) status.textContent = CHARACTER_SOURCE_ERROR;
       toast(CHARACTER_SOURCE_ERROR, "warn");
       return;
@@ -915,8 +974,8 @@ export class SettingsView {
     if (button) disabledButton(button, true, "检测中…");
     if (status) status.textContent = "正在连接角色数据源";
     try {
-      const result = await withDeadline((signal) => api.characterTest({ base_url }, { signal }), 12000, "连接检测超时");
-      if (status) status.textContent = result?.ok ? "角色数据源连接正常" : "角色数据源不可用，仍可使用本地记录";
+      const result = await withDeadline((signal) => api.characterTest({ base_urls }, { signal }), 34000, "连接检测超时");
+      if (status === $("#s-character-status", this.root)) this.renderCharacterSources(result);
     } catch {
       if (status) status.textContent = "角色数据源不可用，仍可使用本地记录";
     } finally {
@@ -1054,15 +1113,15 @@ export class SettingsView {
         prompt_injection_enabled: checked("s-prompt-injection-on"),
       };
     } else if (section === "character_recognition") {
-      const baseUrl = characterSourceUrl(val("s-character-base-url"));
-      if (!baseUrl) {
+      const baseUrls = this.characterSourceOrder();
+      if (!baseUrls.length) {
         const status = $("#s-character-status", this.root);
         if (status) status.textContent = CHARACTER_SOURCE_ERROR;
         toast(CHARACTER_SOURCE_ERROR, "warn");
         return;
       }
       patch.character_recognition = {
-        enabled: checked("s-character-enabled"), base_url: baseUrl,
+        enabled: checked("s-character-enabled"), base_urls: baseUrls,
         appearance_default: checked("s-character-appearance"),
       };
     } else if (section === "defaults") {

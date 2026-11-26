@@ -12,6 +12,7 @@ import uuid
 import weakref
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 from urllib.parse import quote, urljoin, urlparse
@@ -28,8 +29,9 @@ from . import net_env
 from .lora_preview import _infer_mime, _magic_matches, _parse_image_dimensions, _resolve_public
 
 
-DEFAULT_BASE_URL = "https://safebooru.donmai.us"
+DEFAULT_BASE_URLS = ("https://danbooru.donmai.us", "https://safebooru.donmai.us")
 REQUEST_TIMEOUT_SECONDS = 10.0
+PRIMARY_RECHECK_SECONDS = 24 * 60 * 60
 MAX_PENDING_REQUESTS = 32
 CHARACTER_TTL_SECONDS = 30 * 24 * 60 * 60
 APPEARANCE_MIN_FREQUENCY = 0.6
@@ -43,6 +45,8 @@ _IMAGE_LIMIT = 5 * 1024 * 1024
 _QUERY_TTL = 300.0
 _MAX_QUERY_CACHE = 256
 _OFFICIAL_HOSTS = frozenset({"safebooru.donmai.us", "danbooru.donmai.us"})
+_NETWORK_FAILURES = {"connection_failed", "timeout"}
+_SWITCHABLE_FAILURES = _NETWORK_FAILURES | {"forbidden", "http_error"}
 _REQUEST_SLOTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_().:'-]{1,149}$")
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
@@ -72,10 +76,11 @@ class CharacterHTTPResponse:
 
 @dataclass
 class _Context:
-    base_url: str
+    sources: tuple[str, ...]
     epoch: int
     degraded: bool = False
     reason: str = ""
+    status_code: int | None = None
 
     def fail(self, reason: str = "offline") -> None:
         self.degraded = True
@@ -97,6 +102,21 @@ def validate_base_url(value: Any) -> str:
     except ValueError:
         raise ValueError("角色数据源仅支持两个官方 HTTPS 地址") from None
     return f"https://{parsed.hostname}"
+
+
+def validate_source_urls(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= len(DEFAULT_BASE_URLS):
+        raise ValueError("请选择受支持的角色数据源")
+    configured = tuple(validate_base_url(source) for source in value)
+    return tuple(dict.fromkeys(configured + DEFAULT_BASE_URLS))
+
+
+def _source_failure_reason(reasons: list[str]) -> str:
+    if reasons and all(reason in _NETWORK_FAILURES for reason in reasons):
+        return "proxy_required"
+    if reasons and len(set(reasons)) == 1:
+        return reasons[0]
+    return "offline"
 
 
 def _safe_url(value: str, *, image: bool) -> bool:
@@ -226,15 +246,54 @@ class CharacterCatalogService:
         self._pending: set[asyncio.Task] = set()
         self._refresh_attempted: dict[str, float] = {}
         self._thumb_urls: dict[str, str] = {}
+        self._source_health: dict[str, dict[str, Any]] = {}
+        self._active_source = ""
+        self._active_order: tuple[str, ...] = ()
+        self._last_primary_probe = float("-inf")
 
     def _settings(self) -> Mapping[str, Any]:
         value = self._settings_provider()
         return value if isinstance(value, Mapping) else {}
 
-    def _context(self, base_url: str | None = None) -> _Context:
+    def _context(self) -> _Context:
         settings = self._settings().get("character_recognition", {})
         settings = settings if isinstance(settings, Mapping) else {}
-        return _Context(validate_base_url(base_url or settings.get("base_url") or DEFAULT_BASE_URL), self._epoch)
+        values = settings.get("base_urls") or [settings.get("base_url") or DEFAULT_BASE_URLS[0]]
+        return _Context(validate_source_urls(values), self._epoch)
+
+    def _source_order(self, sources: tuple[str, ...]) -> tuple[str, ...]:
+        if sources != self._active_order:
+            self._active_order = sources
+            self._active_source = ""
+            self._last_primary_probe = float("-inf")
+        now = time.monotonic()
+        if self._active_source and self._active_source != sources[0]:
+            if now - self._last_primary_probe < PRIMARY_RECHECK_SECONDS:
+                return (self._active_source, *(source for source in sources if source != self._active_source))
+        self._last_primary_probe = now
+        return sources
+
+    def _record_source(self, source: str, attempt: _Context) -> dict[str, Any]:
+        row = {
+            "base_url": source,
+            "status_code": attempt.status_code,
+            "reason": attempt.reason,
+            "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        if attempt.epoch == self._epoch:
+            self._source_health[source] = row
+        return row
+
+    def source_status(self) -> dict[str, Any]:
+        sources = self._context().sources
+        records = [self._source_health.get(source, {"base_url": source, "status_code": None,
+                                                     "reason": "", "checked_at": None}) for source in sources]
+        reasons = [row["reason"] for row in records]
+        return {
+            "active_source": self._active_source if sources == self._active_order else "",
+            "sources": [dict(row) for row in records],
+            "reason": _source_failure_reason(reasons) if all(reasons) else "",
+        }
 
     async def _request(
         self, url: str, *, params: Mapping[str, Any] | None, context: _Context, image: bool = False,
@@ -248,6 +307,7 @@ class CharacterCatalogService:
         headers = {"User-Agent": f"WineFox/{VERSION}", "Accept": "image/*" if image else "application/json"}
         limit = _IMAGE_LIMIT if image else _JSON_LIMIT
         for attempt in range(3):
+            context.status_code = None
             current_url, current_params = url, params
             for _redirect in range(3):
                 if not _safe_url(current_url, image=image):
@@ -262,11 +322,18 @@ class CharacterCatalogService:
                             ),
                             timeout=REQUEST_TIMEOUT_SECONDS,
                         )
+                    context.status_code = result.status
                     if len(result.data) > limit:
                         context.fail("invalid_response")
                         return None
-                except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError, TypeError):
-                    context.fail()
+                except asyncio.TimeoutError:
+                    context.fail("timeout")
+                    return None
+                except (aiohttp.ClientError, OSError):
+                    context.fail("connection_failed")
+                    return None
+                except (ValueError, TypeError):
+                    context.fail("invalid_response")
                     return None
                 if result.status in (301, 302, 303, 307, 308):
                     location = result.headers.get("Location") or result.headers.get("location") or ""
@@ -283,13 +350,15 @@ class CharacterCatalogService:
                 await self._sleep(0.5 * (2 ** attempt))
                 continue
             if result.status != 200:
-                context.fail("rate_limited" if result.status == 429 else "offline")
+                context.fail({403: "forbidden", 429: "rate_limited"}.get(result.status, "http_error"))
                 return None
             return result
         return None
 
-    async def _json(self, path: str, params: Mapping[str, Any], context: _Context) -> list[dict[str, Any]] | None:
-        result = await self._request(f"{context.base_url}{path}", params=params, context=context)
+    async def _json_from(
+        self, source: str, path: str, params: Mapping[str, Any], context: _Context,
+    ) -> list[dict[str, Any]] | None:
+        result = await self._request(f"{source}{path}", params=params, context=context)
         if result is None:
             return None
         content_type = result.headers.get("Content-Type", result.headers.get("content-type", "")).lower()
@@ -305,6 +374,26 @@ class CharacterCatalogService:
             context.fail("invalid_response")
             return None
         return [item for item in value[:100] if isinstance(item, dict)]
+
+    async def _json(self, path: str, params: Mapping[str, Any], context: _Context) -> list[dict[str, Any]] | None:
+        if context.degraded or context.epoch != self._epoch:
+            return None
+        reasons: list[str] = []
+        for source in self._source_order(context.sources):
+            attempt = _Context((source,), context.epoch)
+            result = await self._json_from(source, path, params, attempt)
+            self._record_source(source, attempt)
+            if context.epoch != self._epoch:
+                return None
+            if result is not None:
+                self._active_source = source
+                return result
+            if attempt.reason not in _SWITCHABLE_FAILURES:
+                context.fail(attempt.reason)
+                return None
+            reasons.append(attempt.reason)
+        context.fail(_source_failure_reason(reasons))
+        return None
 
     def _row(self, tag: str):
         safe = _tag(tag)
@@ -540,7 +629,7 @@ class CharacterCatalogService:
             [profile.get("character"), profile.get("aliases"), profile.get("trigger_words")]
             for profile in self._profiles()
         ], sort_keys=True, default=str).encode("utf-8")).hexdigest()
-        key = (context.base_url, query.casefold(), limit, exact, profile_signature)
+        key = (context.sources, query.casefold(), limit, exact, profile_signature)
         cached_query = self._query_cache.get(key)
         if cached_query and time.monotonic() - cached_query[0] < _QUERY_TTL:
             return copy.deepcopy(cached_query[1])
@@ -723,10 +812,23 @@ class CharacterCatalogService:
         self._thumb_urls.clear()
         return {"removed": cursor.rowcount, "preserved": int(preserved)}
 
-    async def test_connection(self, base_url: str | None = None) -> dict[str, Any]:
-        context = self._context(base_url)
-        result = await self._json("/tags.json", {"search[category]": 4, "limit": 1}, context)
-        return {"ok": result is not None, "reason": context.reason}
+    async def test_connection(
+        self, base_url: str | None = None, *, base_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        context = self._context()
+        sources = (validate_base_url(base_url),) if base_url else base_urls or context.sources
+
+        async def probe(source: str) -> dict[str, Any]:
+            attempt = _Context((source,), context.epoch)
+            result = await self._json_from(source, "/tags.json", {"search[category]": 4, "limit": 1}, attempt)
+            return {**self._record_source(source, attempt), "ok": result is not None}
+
+        records = await asyncio.gather(*(probe(source) for source in sources))
+        ok = any(row["ok"] for row in records)
+        reason = "" if ok else (
+            records[0]["reason"] if base_url else _source_failure_reason([row["reason"] for row in records])
+        )
+        return {"ok": ok, "reason": reason, "active_source": self.source_status()["active_source"], "sources": records}
 
     @staticmethod
     def _validated_image(data: bytes, mime: str) -> tuple[str, bytes] | None:

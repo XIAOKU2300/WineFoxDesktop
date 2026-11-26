@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -36,6 +37,12 @@ class FakeConfig:
 
 
 class NetEnvTests(unittest.TestCase):
+    def setUp(self):
+        environment = {key: value for key, value in os.environ.items()
+                       if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}}
+        self.enterContext(mock.patch.dict(os.environ, environment, clear=True))
+        net_env.reset_cache()
+
     def tearDown(self):
         net_env.reset_cache()
 
@@ -47,20 +54,10 @@ class NetEnvTests(unittest.TestCase):
     def test_blank_explicit_falls_back_to_environment(self):
         # 隔离真实机器的注册表设置，只验证环境变量回退。
         with mock.patch.object(net_env, "_proxy_from_windows_registry", return_value=""):
-            net_env.reset_cache()
-            old = dict(net_env.os.environ)
-            try:
-                net_env.os.environ.pop("HTTPS_PROXY", None)
-                self.assertEqual(net_env.effective_proxy(""), ("", ""))
-                net_env.os.environ["HTTPS_PROXY"] = "http://10.0.0.8:8888"
+            self.assertEqual(net_env.effective_proxy(""), ("", ""))
+            with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://10.0.0.8:8888"}):
                 net_env.reset_cache()
-                proxy, source = net_env.effective_proxy("")
-                self.assertEqual(proxy, "http://10.0.0.8:8888")
-                self.assertEqual(source, "system")
-            finally:
-                net_env.os.environ.clear()
-                net_env.os.environ.update(old)
-                net_env.reset_cache()
+                self.assertEqual(net_env.effective_proxy(""), ("http://10.0.0.8:8888", "system"))
 
     def test_registry_proxy_server_formats(self):
         self.assertEqual(
