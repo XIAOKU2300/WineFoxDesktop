@@ -277,6 +277,14 @@ class DesktopConfigAdapter:
         core = self._core()
         comfy = core.get("comfyui", {})
         desktop = deepcopy(self._desktop)
+        wizard = desktop.get("wizard")
+        wizard = wizard if isinstance(wizard, dict) else {}
+        desktop["wizard"] = {
+            **wizard,
+            "show_on_start": wizard.get("completed") is not True and (
+                wizard.get("in_progress") is True or not self._desktop_path.is_file()
+            ),
+        }
         tested_fingerprint = desktop.pop("_ai_test_fingerprint", None)
         desktop["ai_provider"]["tested"] = bool(
             tested_fingerprint and tested_fingerprint == self._ai_test_fingerprint()

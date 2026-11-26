@@ -2,7 +2,7 @@
  * 步骤：欢迎 → ComfyUI → 认证/TLS → 连接检测 → Checkpoint/LoRA/节点 → 模型族/工作流 → 旧数据导入 → 完成
  * 数据即时保存（PUT /settings）；密钥只写不读回。
  */
-import { el, $, $$, ic, esc, svgEl } from "../utils.js";
+import { el, $, $$, ic, esc, svgEl, toast } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
 
@@ -35,12 +35,14 @@ export class Wizard {
     this.completed = false;
   }
 
-  async start() {
+  start() {
     const root = $("#wizard-root");
+    const settings = store.get("settings") || {};
+    this.data.server_address = settings.comfyui?.server_address || "";
+    this.data.ssl_verify = settings.comfyui?.ssl_verify !== false;
+    this.data.auth = store.get("secrets") || { items: [] };
+    this.catalog = store.get("catalog");
     root.hidden = false;
-    // 预取 catalog（失败不阻塞）
-    try { this.catalog = await api.catalog(); } catch { this.catalog = null; }
-    try { this.data.auth = await api.secrets(); } catch { this.data.auth = { items: [] }; }
     this.render();
   }
 
@@ -89,8 +91,12 @@ export class Wizard {
     // 键盘：Ctrl+Enter 下一步
     const skip = isLast
       ? el("button", { class: "w-skip", type: "button" }, esc("重新检查"))
-      : el("button", { class: "w-skip", type: "button" }, esc("跳过此步"));
+      : el("button", { class: "w-skip", type: "button" }, esc(isFirst ? "暂不设置" : "跳过此步"));
     skip.addEventListener("click", () => {
+      if (isFirst) {
+        void this.finish();
+        return;
+      }
       if (isLast) {
         // 回到连接检测步骤并重新探测
         this.probeResult = null;
@@ -114,6 +120,18 @@ export class Wizard {
 
   async next() {
     const id = this.steps[this.index].id;
+    if (id === "welcome") {
+      if (this.saving) return;
+      this.saving = true;
+      try {
+        store.set("settings", await api.saveSettings({ wizard: { in_progress: true } }));
+      } catch {
+        toast("未能保存向导状态，请重试", "err");
+        return;
+      } finally {
+        this.saving = false;
+      }
+    }
     if (id === "comfyui") await this.saveComfyui();
     if (id === "auth") await this.saveAuth();
     if (id === "probe" && !this.probeResult) await this.runProbe();
@@ -126,12 +144,14 @@ export class Wizard {
 
   async saveComfyui() {
     try {
-      await api.saveSettings({
+      const settings = await api.saveSettings({
         comfyui: {
           server_address: this.data.server_address.trim(),
           ssl_verify: !!this.data.ssl_verify,
         },
       });
+      store.set("settings", settings);
+      store.invalidateModelCatalog();
     } catch (e) { /* 后端未就绪时静默，probe 会暴露问题 */ }
   }
 
@@ -144,8 +164,18 @@ export class Wizard {
   }
 
   async finish() {
+    if (this.saving) return;
+    this.saving = true;
+    try {
+      const settings = await api.saveSettings({ wizard: { completed: true, in_progress: false } });
+      store.set("settings", settings);
+    } catch {
+      toast("未能保存向导状态，请重试", "err");
+      return;
+    } finally {
+      this.saving = false;
+    }
     this.completed = true;
-    try { await api.saveSettings({ wizard: { completed: true } }); } catch { /* 静默 */ }
     $("#wizard-root").hidden = true;
     store.set("wizardCompleted", true);
     this.onDone?.();

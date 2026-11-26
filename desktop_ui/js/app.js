@@ -12,6 +12,7 @@ import { LoraLibraryView } from "./views/lora.js";
 import { SettingsView } from "./views/settings.js";
 import { DiagnosticsView } from "./views/diagnostics.js";
 import { LabView } from "./views/lab.js";
+import { Wizard } from "./views/wizard.js";
 
 const ROUTES = [
   { id: "generate", label: "生成", icon: "gen", ctor: GenerateView },
@@ -469,9 +470,15 @@ async function boot() {
     switchView(id);
   };
   window.addEventListener("hashchange", navigate);
-  navigate();
-
-  $("#app-root").hidden = false;
+  const showWorkspace = () => {
+    $("#app-root").hidden = false;
+    navigate();
+  };
+  if (store.get("settings")?.wizard?.show_on_start === true) {
+    new Wizard(showWorkspace).start();
+  } else {
+    showWorkspace();
+  }
   requestAnimationFrame(() => document.body.classList.add("ui-ready"));
   connTimer = setTimeout(refreshHealth, 10000);
   signalReady();
