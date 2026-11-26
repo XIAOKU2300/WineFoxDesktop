@@ -4,7 +4,7 @@
  * 图片全部为内联 SVG data URI（无任何外部请求）。
  */
 
-const SCENARIOS = new Set(["success", "queued", "fail", "offline", "history", "wizard"]);
+const SCENARIOS = new Set(["success", "queued", "fail", "offline", "history", "wizard", "unconfigured", "missing-model", "missing-node", "no-ai"]);
 
 function svgImage(seed, label, w = 832, h = 1216) {
   const palette = [
@@ -33,6 +33,9 @@ const FAKE_WORKFLOWS = [
   { id: "img2img_illustrious_multi_lora_staged_api", label: "Illustrious 分段图生图", mode: "img2img", family: "illustrious" },
   { id: "wan_i2v_api", label: "Wan 图生视频", mode: "i2v", family: "anima" },
 ];
+FAKE_WORKFLOWS.forEach((workflow) => Object.assign(workflow, {
+  valid: true, compatible: workflow.mode !== "i2v", missing_nodes: workflow.mode === "i2v" ? ["WanVideoModelLoader"] : [], missing_models: [],
+}));
 
 const FAKE_LORAS = [
   { id: "lora_1", label: "角色：星野", family: "illustrious", tags: ["角色"], strength: 0.8 },
@@ -50,6 +53,9 @@ const FAKE_LORA_LIBRARY = [
   { id: "lib_old", name: "Legacy Portrait Detail", filename: "legacy_portrait_detail.safetensors", family: "illustrious", state: "quarantined", disabled: true, character: "", role: "detail", aliases: ["旧版细节"], triggers: ["portrait detail"], preview: svgImage(35, "Legacy", 512, 512) },
   { id: "lib_anima", name: "Anima Pastel Finish", filename: "anima_pastel_finish.safetensors", family: "anima", state: "installed", disabled: false, character: "", role: "style", aliases: ["柔和彩绘"], triggers: ["pastel finish", "soft color"], preview: svgImage(36, "Anima", 512, 512) },
 ];
+FAKE_LORA_LIBRARY.forEach((item) => Object.assign(item, {
+  strength_model: 0.75, strength_clip: 0.75, has_chinese_name: /[\u3400-\u9fff]/.test([item.character, ...item.aliases].join(" ")),
+}));
 
 const FAKE_LORA_SEARCH = [
   { id: "search_verina_1", source: "civitai", name: "Verina | Wuthering Waves", version_name: "Illustrious v1.2", base_model: "Illustrious XL", trained_words: ["verina_ww", "blonde hair", "green eyes"], download_count: 18420, heart_count: 2130, nsfw: false, preview_token: svgImage(41, "Verina", 512, 640) },
@@ -107,7 +113,7 @@ function makeJob(payload) {
     mode: payload.mode || "txt2img",
     prompt: payload.prompt || "",
     negative_prompt: payload.negative_prompt,
-    width: payload.width, height: payload.height,
+    width: payload.width || payload.params?.width || 832, height: payload.height || payload.params?.height || 1216,
     steps: payload.steps, cfg: payload.cfg,
     sampler: payload.sampler, scheduler: payload.scheduler,
     family: payload.family, workflow: payload.workflow,
@@ -117,6 +123,22 @@ function makeJob(payload) {
     queue_position: jobs.size + 1,
     error: null,
     image: null,
+    meta: {},
+  };
+  const automatic = FAKE_LORA_LIBRARY.filter((item) =>
+    item.family === job.family && item.state === "installed" && !item.disabled &&
+    [item.name, item.character, ...item.aliases, ...item.triggers].filter(Boolean)
+      .some((value) => job.prompt.toLowerCase().includes(String(value).toLowerCase())));
+  const actual = (payload.loras?.length ? payload.loras : Object.hasOwn(payload, "auto_lora_confirmations")
+    ? payload.auto_lora_confirmations : automatic.map((item) => ({ name: item.filename, label: item.character || item.name, strength_model: item.strength_model, strength_clip: item.strength_clip })))
+    .slice(0, 3).map((item) => ({
+      ...item, name: item.name || item.id, strength: item.strength_model ?? item.strength ?? 0.75,
+      strength_model: item.strength_model ?? item.strength ?? 0.75, strength_clip: item.strength_clip ?? item.strength_model ?? item.strength ?? 0.75,
+    }));
+  job.meta = {
+    loras: actual,
+    auto_lora: { source: payload.loras?.length ? "manual" : actual.length ? "auto_exact" : "none", reason: actual.length ? "" : "no_candidates", loras: actual },
+    prompt_debug: { raw_prompt: job.prompt, final_positive: job.prompt, loras: actual, family: job.family, workflow: job.workflow, seed },
   };
   jobs.set(id, job);
   return job;
@@ -127,10 +149,11 @@ function completeJob(job, scenario) {
   job.status = scenario === "fail" ? "failed" : "completed";
   job.error = scenario === "fail" ? "模拟失败：采样器在 40% 处报错（mock scenario=fail）" : null;
   if (job.status === "completed") {
-    job.image = { url: svgImage(job.seed, job.mode === "img2img" ? "img2img" : "txt2img", job.width || 832, job.height || 1216) };
+    job.image = { id: "history_" + job.id, url: svgImage(job.seed, job.mode === "img2img" ? "img2img" : "txt2img", job.width || 832, job.height || 1216) };
+    job.result = { history_id: job.image.id, image: job.image };
   }
   history.unshift({
-    id: job.id,
+    id: job.result?.history_id || job.id,
     prompt: job.prompt,
     negative_prompt: job.negative_prompt,
     seed: job.seed,
@@ -141,6 +164,7 @@ function completeJob(job, scenario) {
     favorite: false,
     trashed: false,
     image: job.image,
+    metadata: { loras: job.meta.loras, auto_lora: job.meta.auto_lora },
     // 历史表独立记录写入时刻，真实后端为 ISO 字符串
     created_at: new Date().toISOString(),
   });
@@ -187,6 +211,17 @@ export function installMock({ scenario = "success" } = {}) {
   globalThis.__WINEFOX_DEV_MOCK__ = true;
   const sc = SCENARIOS.has(scenario) ? scenario : "success";
   const offline = sc === "offline";
+  const mockSettings = {
+    wizard: { completed: true },
+    comfyui: { server_address: "http://127.0.0.1:8188", ssl_verify: true, connect_timeout: 30, read_timeout: 300 },
+    tls: { enabled: false, verify: true, ca_configured: false },
+    auth: { mode: "bearer" },
+    defaults: { family: "illustrious", workflow: "finish_illustrious_api", steps: 24, cfg: 7, sampler: "euler_ancestral", width: 832, height: 1216 },
+    ai_provider: { enabled: sc !== "no-ai", base_url: "http://127.0.0.1:11434/v1", model: "mock-model", tested: sc !== "no-ai" },
+    consents: {},
+    ui: { reduced_motion: true },
+  };
+  let mockConnected = !["fail", "unconfigured"].includes(sc);
 
   const base = {
     health: () => json(offline ? { status: "offline" } : {
@@ -197,20 +232,13 @@ export function installMock({ scenario = "success" } = {}) {
       first_run: sc === "wizard",
       time: new Date().toISOString(),
     }),
-    settings: () => json({
-      wizard: { completed: true },
-      comfyui: { server_address: "http://127.0.0.1:8188", ssl_verify: true, connect_timeout: 30, read_timeout: 300 },
-      tls: { enabled: false, verify: true, ca_configured: false },
-      auth: { mode: "bearer" },
-      defaults: { family: "illustrious", workflow: "finish_illustrious_api", steps: 24, cfg: 7, sampler: "euler_ancestral", width: 832, height: 1216 },
-      ui: { reduced_motion: true },
-    }),
+    settings: () => json(mockSettings),
     secrets: () => json({ items: [
       { key: "comfyui_api_key", configured: true, updated_at: "2025-08-01 10:00" },
       { key: "comfyui_client_cert", configured: false },
       { key: "tls_ca_cert", configured: false },
     ] }),
-    comfyui: () => json(sc === "fail" ? { connected: false } : { connected: true, version: "0.3.25", devices: [{ type: "cuda", name: "mock" }], nodes_total: 320, custom_nodes: FAKE_NODES, missing: FAKE_NODES.filter((n) => !n.installed) }),
+    comfyui: () => json(!mockConnected ? { online: false, ok: false, connected: false } : { online: true, ok: true, connected: true, version: "0.3.25", devices: [{ type: "cuda", name: "mock" }], nodes_total: 320, custom_nodes: FAKE_NODES, missing: FAKE_NODES.filter((n) => !n.installed) }),
     probe: () => json(sc === "fail" ? {
       result: "warn",
       summary: "版本过旧（mock）",
@@ -235,9 +263,9 @@ export function installMock({ scenario = "success" } = {}) {
         { id: "anima", label: "Anima", description: "经典 Anima 系列，通用二次元插画" },
         { id: "illustrious", label: "Illustrious", description: "Illustrious-XL 系列，多 LoRA 与精细控制" },
       ],
-      checkpoints: FAKE_CHECKPOINTS,
+      checkpoints: sc === "missing-model" ? [] : FAKE_CHECKPOINTS,
       loras: FAKE_LORAS,
-      workflows: FAKE_WORKFLOWS,
+      workflows: FAKE_WORKFLOWS.map((item) => sc === "missing-node" ? { ...item, compatible: false, missing_nodes: ["CheckpointLoaderSimple"] } : item),
       nodes: FAKE_NODES,
     }),
     models: () => json({
@@ -279,7 +307,19 @@ export function installMock({ scenario = "success" } = {}) {
 
     if (u.pathname === "/api/v1/health") return await wait(150), base.health();
     if (u.pathname === "/api/v1/settings" && method === "GET") return await wait(100), base.settings();
-    if (u.pathname === "/api/v1/settings" && (method === "PUT" || method === "PATCH")) return await wait(120), base.settings();
+    if (u.pathname === "/api/v1/settings" && (method === "PUT" || method === "PATCH")) {
+      const patch = JSON.parse(opts.body || "{}");
+      for (const [key, value] of Object.entries(patch)) {
+        if (value && typeof value === "object" && !Array.isArray(value)) mockSettings[key] = { ...(mockSettings[key] || {}), ...value };
+      }
+      if (patch.comfyui) mockConnected = !!mockSettings.comfyui.server_address;
+      return await wait(120), base.settings();
+    }
+    if (u.pathname === "/api/v1/ai/test" && method === "POST") {
+      mockSettings.ai_provider.tested = true;
+      return json({ ok: true, tested: true, message: "模型测试通过" });
+    }
+    if (u.pathname === "/api/v1/ai/models" && method === "POST") return json({ models: ["mock-model"] });
     if (u.pathname === "/api/v1/secrets" && method === "GET") return await wait(100), base.secrets();
     if (u.pathname.startsWith("/api/v1/secrets/")) {
       const key = decodeURIComponent(u.pathname.split("/").pop());
@@ -408,6 +448,10 @@ export function installMock({ scenario = "success" } = {}) {
       return json(job);
     }
 
+    if (u.pathname === "/api/v1/history/stats" && method === "GET") {
+      seedHistory();
+      return json({ generated_24h: history.filter((item) => item.status === "completed" && new Date(item.created_at).getTime() >= Date.now() - 86400000).length });
+    }
     if (u.pathname === "/api/v1/history" && method === "GET") {
       seedHistory();
       const limit = parseInt(u.searchParams.get("limit") || "24", 10);

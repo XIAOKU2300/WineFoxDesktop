@@ -4,6 +4,7 @@ import { debugBridge } from "./utils.js";
 import { api } from "./api.js";
 import { store } from "./store.js";
 import { GenerateView } from "./views/generate.js";
+import { QuickDrawView } from "./views/quickdraw.js";
 import { HistoryView } from "./views/history.js";
 import { FavoritesView } from "./views/favorites.js";
 import { ModelsView } from "./views/models.js";
@@ -14,6 +15,7 @@ import { LabView } from "./views/lab.js";
 
 const ROUTES = [
   { id: "generate", label: "生成", icon: "gen", ctor: GenerateView },
+  { id: "quickdraw", label: "快速出图", icon: "play", ctor: QuickDrawView },
   { id: "history", label: "历史", icon: "history", ctor: HistoryView },
   { id: "favorites", label: "收藏", icon: "fav", ctor: FavoritesView },
   { id: "models", label: "模型与环境", icon: "model", ctor: ModelsView },

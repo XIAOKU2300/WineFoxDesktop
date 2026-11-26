@@ -21,6 +21,7 @@ export class SettingsView {
 
   async mount(container) {
     this.root = container;
+    this.section = this.consumeSectionRequest() || this.section;
     this.render();
     const token = ++this.loadToken;
     const cachedSettings = store.get("settings");
@@ -36,6 +37,17 @@ export class SettingsView {
     if (secretsResult.status === "fulfilled") store.set("secrets", { items: this.secrets });
     this.renderBody();
     this.loaded = true;
+  }
+
+  consumeSectionRequest() {
+    const section = store.get("settingsSection");
+    store.set("settingsSection", null);
+    return typeof this[`sec_${section}`] === "function" ? section : null;
+  }
+
+  activate() {
+    const section = this.consumeSectionRequest();
+    if (section) this.activateSection(section);
   }
 
   render() {

@@ -149,6 +149,7 @@ export const api = {
   job: (id) => request(`/jobs/${encodeURIComponent(id)}`),
   cancelJob: (id) => request(`/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   history: (query, options = {}) => request("/history", { ...options, query }),
+  historyStats: (options = {}) => request("/history/stats", options),
   favoriteHistory: (id) => request(`/history/${encodeURIComponent(id)}/favorite`, { method: "POST" }),
   unfavoriteHistory: (id) => request(`/history/${encodeURIComponent(id)}/unfavorite`, { method: "POST" }),
   trashHistory: (id) => request(`/history/${encodeURIComponent(id)}/trash`, { method: "POST" }),

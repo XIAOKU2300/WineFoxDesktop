@@ -179,16 +179,30 @@ async def handle_ai_test_model(request: web.Request) -> web.Response:
         raise ValidationError("请先填写模型名（或保存当前配置）")
     import time as _time
 
+    config = _ctx(request).get("config")
+    token = (
+        config.ai_test_token(endpoint=client.endpoint, model=model, api_key=client.api_key)
+        if hasattr(config, "ai_test_token") else None
+    )
     started = _time.monotonic()
     try:
         reply = await client.test_completion(model)
-    except Exception as exc:  # noqa: BLE001 - 统一转成可读错误
-        raise AppError(502, "ai_provider_error", f"模型测试失败：{exc}") from exc
+        if not isinstance(reply, str) or not reply.strip():
+            raise ValueError("模型未返回有效回复")
+    except Exception:  # noqa: BLE001 - 第三方异常可能包含请求凭据
+        if hasattr(config, "record_ai_test_result"):
+            await config.record_ai_test_result(token, success=False)
+        raise AppError(502, "ai_provider_error", "模型测试失败，请检查服务地址、模型和密钥后重试") from None
+    tested = (
+        await config.record_ai_test_result(token, success=True)
+        if hasattr(config, "record_ai_test_result") else False
+    )
     return _json({
         "ok": True,
         "model": model,
         "latency_ms": int((_time.monotonic() - started) * 1000),
         "reply": reply,
+        "tested": tested,
     })
 
 
@@ -721,6 +735,13 @@ async def handle_list_history(request: web.Request) -> web.Response:
     return _json([it.to_dict() if isinstance(it, HistoryEntry) else it for it in items])
 
 
+async def handle_history_stats(request: web.Request) -> web.Response:
+    engine = _ctx(request).get("engine")
+    if engine is None:
+        raise AppError(503, "core_engine_not_configured", "核心引擎未注入")
+    return _json(await engine.history_stats())
+
+
 async def handle_history_image(request: web.Request) -> web.Response:
     engine = _ctx(request).get("engine")
     if engine is None:
@@ -975,6 +996,7 @@ def register_routes(app: web.Application) -> None:
     app.router.add_get("/api/v1/jobs/{id}", handle_get_job)
     app.router.add_post("/api/v1/jobs/{id}/cancel", handle_cancel_job)
     app.router.add_get("/api/v1/history", handle_list_history)
+    app.router.add_get("/api/v1/history/stats", handle_history_stats)
     app.router.add_get("/api/v1/history/{id}/image", handle_history_image)
     app.router.add_post("/api/v1/history/{id}/favorite", handle_set_favorite)
     app.router.add_delete("/api/v1/history/{id}/favorite", handle_unset_favorite)

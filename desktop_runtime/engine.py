@@ -41,7 +41,7 @@ from winefox_core.lora_binding import LoraNameIndex, lora_is_excluded, lora_path
 from winefox_core.lora_prompt import filter_reference_tags
 from winefox_core.workflow_service import WorkflowEntry, WorkflowService
 
-from .config_adapter import DesktopConfigAdapter
+from .config_adapter import ADULT_CONTENT_CONSENT_VERSION, DesktopConfigAdapter
 from .llm_client import OpenAICompatibleLLMClient, resolve_provider
 from .lora_download import LoraDownloadService
 from .lora_library import LoraLibraryService, MATCH_REASONS
@@ -148,6 +148,64 @@ def _comfyui_version(system_stats: Mapping[str, Any] | None) -> str:
             if value:
                 return str(value)
     return ""
+
+
+_MODEL_INPUT_KINDS = {
+    "ckpt_name": "checkpoints",
+    "unet_name": "unet",
+    "vae_name": "vae",
+    "clip_name": "text_encoders",
+    "clip_name1": "text_encoders",
+    "clip_name2": "text_encoders",
+    "clip_name3": "text_encoders",
+}
+
+
+def _probe_model_inventory(probe: Any) -> dict[str, list[str]]:
+    inventory = {
+        kind: list(dict.fromkeys(getattr(probe.models, kind, ()) or ()))
+        for kind in set(_MODEL_INPUT_KINDS.values())
+    }
+    # Older /models endpoints return category names. Loader choices are the
+    # server's observed model inventory, so they can fill those empty categories.
+    for definition in probe.object_info.values():
+        inputs = definition.get("input") if isinstance(definition, Mapping) else None
+        if not isinstance(inputs, Mapping):
+            continue
+        for group in ("required", "optional"):
+            fields = inputs.get(group)
+            if not isinstance(fields, Mapping):
+                continue
+            for field, kind in _MODEL_INPUT_KINDS.items():
+                spec = fields.get(field)
+                choices = spec[0] if isinstance(spec, (list, tuple)) and spec else None
+                if not isinstance(choices, (list, tuple)):
+                    continue
+                for name in choices:
+                    if isinstance(name, str) and name and name not in inventory[kind]:
+                        inventory[kind].append(name)
+    return inventory
+
+
+def _workflow_model_references(entry: WorkflowEntry) -> list[tuple[str, str]]:
+    if not entry.path:
+        return []
+    try:
+        source = json.loads(Path(entry.path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(source, Mapping):
+        return []
+    references: list[tuple[str, str]] = []
+    for node in source.values():
+        inputs = node.get("inputs") if isinstance(node, Mapping) else None
+        if not isinstance(inputs, Mapping):
+            continue
+        for field, kind in _MODEL_INPUT_KINDS.items():
+            name = inputs.get(field)
+            if isinstance(name, str) and name and (kind, name) not in references:
+                references.append((kind, name))
+    return references
 
 
 class DesktopEngine:
@@ -765,6 +823,7 @@ class DesktopEngine:
             connection = self._connection_config()
             async with ComfyUIExecutor(connection) as executor:
                 probe = await executor.probe()
+            model_inventory = _probe_model_inventory(probe)
             installed_nodes = {str(name).lower() for name in probe.object_info}
             image_workflows = [
                 entry for entry in self.workflows.all_entries()
@@ -793,7 +852,8 @@ class DesktopEngine:
                 "latency_ms": round(probe.latency_ms, 1),
                 "node_count": probe.node_count,
                 "queue": {"running": probe.queue.running, "pending": probe.queue.pending},
-                "checkpoints": list(probe.models.checkpoints),
+                **model_inventory,
+                "installed_nodes": sorted(installed_nodes),
                 "loras": list(probe.models.loras),
                 "warnings": list(probe.warnings),
                 "missing_nodes": missing_nodes,
@@ -804,7 +864,7 @@ class DesktopEngine:
                 "steps": [
                     {"status": "ok" if probe.reachable else "fail", "detail": "服务可访问" if probe.reachable else "连接失败"},
                     {"status": "ok" if probe.node_count else "warn", "detail": f"检测到 {probe.node_count} 个节点"},
-                    {"status": "ok" if probe.models.checkpoints else "warn", "detail": f"检测到 {len(probe.models.checkpoints)} 个 checkpoint"},
+                    {"status": "ok" if model_inventory["checkpoints"] else "warn", "detail": f"检测到 {len(model_inventory['checkpoints'])} 个 checkpoint"},
                     {"status": "ok", "detail": f"检测到 {len(probe.models.loras)} 个 LoRA"},
                 ],
             }
@@ -822,6 +882,10 @@ class DesktopEngine:
                 "summary": _redact_diagnostic_text(exc),
                 "steps": [{"status": "fail", "detail": _redact_diagnostic_text(exc)}],
                 "checkpoints": [],
+                "unet": [],
+                "vae": [],
+                "text_encoders": [],
+                "installed_nodes": [],
                 "loras": [],
                 "missing_nodes": [],
                 "warnings": [],
@@ -850,8 +914,25 @@ class DesktopEngine:
             except asyncio.TimeoutError:
                 pass
         entries = self.workflows.all_entries()
-        workflows = [
-            {
+        installed_nodes = {str(name).lower() for name in probe.get("installed_nodes", [])}
+        model_inventory = {
+            kind: set(probe.get(kind, []))
+            for kind in set(_MODEL_INPUT_KINDS.values())
+        }
+        workflows: list[dict[str, Any]] = []
+        model_bindings: dict[tuple[str, str], list[WorkflowEntry]] = {}
+        for entry in entries:
+            if entry.mode == "video":
+                continue
+            references = _workflow_model_references(entry)
+            missing_nodes = sorted({str(name).lower() for name in entry.node_classes} - installed_nodes)
+            missing_models = sorted({
+                name for kind, name in references if name not in model_inventory[kind]
+            })
+            for kind, name in references:
+                if kind in {"checkpoints", "unet"} and entry.valid:
+                    model_bindings.setdefault((kind, name), []).append(entry)
+            workflows.append({
                 "id": entry.workflow_id,
                 "name": entry.name,
                 "label": {"finish_illustrious_fast_api.json": "Illustrious 快速 · 20 步 · 单段",
@@ -862,14 +943,24 @@ class DesktopEngine:
                 "family": entry.family,
                 "valid": entry.valid,
                 "error": entry.error,
-            }
-            for entry in entries
-            if entry.mode != "video"
-        ]
-        checkpoints = [
-            {"id": name, "name": name, "label": Path(name).name, "family": "illustrious", "compat": "ready"}
-            for name in probe.get("checkpoints", [])
-        ]
+                "compatible": bool(probe.get("online") and installed_nodes and entry.valid and not missing_nodes),
+                "missing_nodes": missing_nodes,
+                "missing_models": missing_models,
+            })
+        checkpoints = []
+        for kind in ("checkpoints", "unet"):
+            for name in probe.get(kind, []):
+                bound_entries = model_bindings.get((kind, name), [])
+                families = {entry.family for entry in bound_entries if entry.family in {"anima", "illustrious"}}
+                family = next(iter(families)) if len(families) == 1 else "unknown"
+                if kind == "unet" and family != "anima":
+                    continue
+                checkpoints.append({
+                    "id": name, "name": name, "label": Path(name).name,
+                    "family": family, "kind": "unet" if kind == "unet" else "checkpoint",
+                    "compat": "ready" if probe.get("online") else "missing",
+                    "workflow_ids": [entry.workflow_id for entry in bound_entries],
+                })
         loras = [self._catalog_lora(name, inventory_names=probe.get("loras", [])) for name in probe.get("loras", [])]
         nodes = [
             {"name": name, "installed": False}
@@ -904,17 +995,22 @@ class DesktopEngine:
         sources: list[str] | None = None,
         adult_consent: bool = False,
     ) -> dict[str, Any]:
+        consents = self.config.snapshot().get("consents", {})
         return await self.lora_download.search(
             query,
             family=family,
             limit=limit,
             page=page,
             sources=sources,
-            adult_consent=adult_consent,
+            adult_consent=adult_consent is True or consents.get("adult_content") == ADULT_CONTENT_CONSENT_VERSION,
         )
 
     async def start_lora_download(self, result_id: str, *, alias: str = "", adult_consent: bool = False) -> dict[str, Any]:
-        return self.lora_download.start_download(result_id, alias=alias, adult_consent=adult_consent)
+        consents = self.config.snapshot().get("consents", {})
+        return self.lora_download.start_download(
+            result_id, alias=alias,
+            adult_consent=adult_consent is True or consents.get("adult_content") == ADULT_CONTENT_CONSENT_VERSION,
+        )
 
     async def get_lora_download(self, job_id: str) -> dict[str, Any]:
         return self.lora_download.snapshot(job_id)
@@ -1869,6 +1965,14 @@ class DesktopEngine:
     async def list_history(self, limit: int = 50, offset: int = 0, favorite_only: bool = False) -> list[HistoryEntry]:
         page = await self.list_history_page(limit=limit, offset=offset, favorite_only=favorite_only)
         return [self._history_entry(item) for item in page["_rows"]]
+
+    async def history_stats(self) -> dict[str, int]:
+        row = self.db.connection.execute(
+            "SELECT COUNT(*) FROM history h JOIN jobs j ON j.id=h.job_id "
+            "WHERE j.state='completed' "
+            "AND julianday(h.created_at) BETWEEN julianday('now', '-24 hours') AND julianday('now')"
+        ).fetchone()
+        return {"generated_24h": int(row[0])}
 
     async def list_history_page(self, **query: Any) -> dict[str, Any]:
         limit = max(1, min(500, int(query.get("limit") or 50)))

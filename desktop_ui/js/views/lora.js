@@ -4,6 +4,7 @@
 import { el, $, $$, ic, esc, toast, loadingState, copyText } from "../utils.js";
 import { api, loraPreviewUrl } from "../api.js";
 import { store } from "../store.js";
+import { ensureAdultConsent as ensureR18Consent } from "../adult-consent.js";
 
 function formatLoraDownloadError(error) {
   const message = String(error?.message || error || "LoRA 下载失败").trim();
@@ -1522,61 +1523,4 @@ export class LoraLibraryView {
   }
 }
 
-/* ---------- R18 同意弹窗（仿 setSecretDialog 骨架） ----------
- * 首次渲染 nsfw 匹配前调用；同意后写入 localStorage，仅存本机。
- * 返回 Promise<boolean>：true 表示同意查看，false 表示拒绝。
- */
-export function ensureR18Consent() {
-  return new Promise((resolve) => {
-    const consentKey = "winefox.r18_consent.v1";
-    if (localStorage.getItem(consentKey) === "accepted") {
-      resolve(true);
-      return;
-    }
-    const overlay = el("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "r18-title", "aria-describedby": "r18-desc" });
-    overlay.append(el("div", { class: "modal" }, [
-      el("div", { class: "modal-head" }, [el("h3", { id: "r18-title" }, "内容提醒"), el("button", { class: "icon-btn", type: "button", "aria-label": "关闭" }, [ic("warn")])]),
-      el("div", { class: "modal-body" }, [
-        el("p", { class: "text-sm text-muted", id: "r18-desc" }, "以下内容包含成人/敏感内容。仅在你确认同意后才会显示相关条目；你的选择只保存在本机。"),
-      ]),
-      el("div", { class: "modal-foot" }, [
-        el("button", { class: "btn", type: "button", id: "r18-cancel" }, "取消"),
-        el("button", { class: "btn btn-primary", type: "button", id: "r18-ok" }, "同意查看"),
-      ]),
-    ]));
-    const previousFocus = document.activeElement;
-    document.body.append(overlay);
-    let done = false;
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      overlay.remove();
-      document.removeEventListener("keydown", onKey);
-      previousFocus?.focus();
-      resolve(value);
-    };
-    const close = () => finish(false);
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
-    overlay.querySelector(".modal-head .icon-btn").addEventListener("click", close);
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const focusable = $$("button:not([disabled])", overlay);
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
-    };
-    document.addEventListener("keydown", onKey);
-    $("#r18-cancel", overlay)?.addEventListener("click", close);
-    $("#r18-ok", overlay)?.addEventListener("click", () => {
-      localStorage.setItem(consentKey, "accepted");
-      finish(true);
-    });
-    $("#r18-ok", overlay)?.focus();
-  });
-}
+export { ensureR18Consent };

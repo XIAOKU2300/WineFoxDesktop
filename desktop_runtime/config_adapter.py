@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -25,6 +27,7 @@ SECRET_NAMES = (
     "comfyui_bridge_token",
     "huggingface_api_token",
 )
+ADULT_CONTENT_CONSENT_VERSION = "adult-content-v1"
 
 _PROVIDER_FIELDS = {
     "ai_provider": frozenset({"enabled", "base_url", "model", "utility_model", "timeout_seconds"}),
@@ -172,6 +175,7 @@ class DesktopConfigAdapter:
             },
             "defaults": {"family": "illustrious", "workflow": "workflow_api.json", "width": 832, "height": 1216},
             "wizard": {"completed": False},
+            "consents": {"adult_content": ""},
         }
         self._load_desktop()
 
@@ -186,9 +190,12 @@ class DesktopConfigAdapter:
                 public_value = {
                     key: item
                     for key, item in value.items()
-                    if key not in _PROVIDER_FIELDS and key != "lora_download"
+                    if key not in _PROVIDER_FIELDS and key not in {"lora_download", "consents"}
                 }
                 _merge(self._desktop, public_value)
+                consents = value.get("consents")
+                if isinstance(consents, dict) and consents.get("adult_content") == ADULT_CONTENT_CONSENT_VERSION:
+                    self._desktop["consents"]["adult_content"] = ADULT_CONTENT_CONSENT_VERSION
                 for name in _PROVIDER_FIELDS:
                     provider = value.get(name)
                     if isinstance(provider, dict):
@@ -236,6 +243,10 @@ class DesktopConfigAdapter:
         core = self._core()
         comfy = core.get("comfyui", {})
         desktop = deepcopy(self._desktop)
+        tested_fingerprint = desktop.pop("_ai_test_fingerprint", None)
+        desktop["ai_provider"]["tested"] = bool(
+            tested_fingerprint and tested_fingerprint == self._ai_test_fingerprint()
+        )
         desktop["comfyui"] = {
             "server_address": comfy.get("address", "127.0.0.1:8188"),
             "address": comfy.get("address", "127.0.0.1:8188"),
@@ -256,6 +267,14 @@ class DesktopConfigAdapter:
     async def patch_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict):
             raise AppError(422, "CONFIG_INVALID", "设置必须是 JSON 对象")
+        if "consents" in patch:
+            consents = patch["consents"]
+            if (
+                not isinstance(consents, dict)
+                or set(consents) - {"adult_content"}
+                or ("adult_content" in consents and consents["adult_content"] != ADULT_CONTENT_CONSENT_VERSION)
+            ):
+                raise AppError(422, "CONFIG_INVALID", "成人内容确认版本无效，请重新确认")
         async with self._lock:
             core_patch: dict[str, Any] = {}
             comfy = patch.get("comfyui")
@@ -295,7 +314,12 @@ class DesktopConfigAdapter:
             for key in _PROVIDER_FIELDS:
                 value = patch.get(key)
                 if isinstance(value, dict):
-                    _merge(self._desktop[key], _provider_patch(key, value))
+                    cleaned = _provider_patch(key, value)
+                    if key == "ai_provider" and any(self._desktop[key].get(k) != v for k, v in cleaned.items()):
+                        self._desktop.pop("_ai_test_fingerprint", None)
+                    _merge(self._desktop[key], cleaned)
+            if "consents" in patch:
+                _merge(self._desktop["consents"], patch["consents"])
             lora_download = patch.get("lora_download")
             if isinstance(lora_download, dict):
                 _merge(self._desktop["lora_download"], _lora_download_patch(lora_download))
@@ -314,13 +338,22 @@ class DesktopConfigAdapter:
         try:
             # 用户常常直接粘贴整段浏览器请求头或带前缀的 Cookie 行，
             # 这里统一清洗，避免“照抄格式不对导致 401”。
-            self._secret_store.set(name, normalize_secret_value(name, value))
+            async with self._lock:
+                cleaned = normalize_secret_value(name, value)
+                changed_ai = name == "ai_api_key" and self._secret_store.get(name) != cleaned
+                self._secret_store.set(name, cleaned)
+                if changed_ai and self._desktop.pop("_ai_test_fingerprint", None) is not None:
+                    self._save_desktop()
         except SecretStoreError as exc:
             raise AppError(500, "SECRET_STORE_FAILED", exc.message) from exc
 
     async def delete_secret(self, name: str) -> bool:
         try:
-            return bool(self._secret_store.delete(name))
+            async with self._lock:
+                deleted = bool(self._secret_store.delete(name))
+                if name == "ai_api_key" and self._desktop.pop("_ai_test_fingerprint", None) is not None:
+                    self._save_desktop()
+                return deleted
         except SecretStoreError as exc:
             raise AppError(500, "SECRET_STORE_FAILED", exc.message) from exc
 
@@ -329,6 +362,38 @@ class DesktopConfigAdapter:
             return self._secret_store.get(name)
         except SecretStoreError as exc:
             raise AppError(500, "SECRET_STORE_FAILED", exc.message) from exc
+
+    def _ai_test_fingerprint(self) -> str:
+        payload = {
+            "provider": _provider_patch("ai_provider", self._desktop["ai_provider"]),
+            "key": self.get_secret("ai_api_key") or "",
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def ai_test_token(self, *, endpoint: str, model: str, api_key: str) -> str | None:
+        """Tie a completion test to the saved provider without persisting credentials."""
+        from .llm_client import OpenAICompatibleLLMClient
+
+        provider = self._desktop["ai_provider"]
+        key = self.get_secret("ai_api_key") or ""
+        try:
+            saved_client = OpenAICompatibleLLMClient(provider["base_url"], key)
+        except ValueError:
+            return None
+        if (saved_client.endpoint, str(provider["model"]), key) != (endpoint, model, api_key):
+            return None
+        return self._ai_test_fingerprint()
+
+    async def record_ai_test_result(self, token: str | None, *, success: bool) -> bool:
+        async with self._lock:
+            if not token or token != self._ai_test_fingerprint():
+                return False
+            if success:
+                self._desktop["_ai_test_fingerprint"] = token
+            else:
+                self._desktop.pop("_ai_test_fingerprint", None)
+            self._save_desktop()
+            return success
 
     async def secret_statuses(self) -> dict[str, Any]:
         items = []

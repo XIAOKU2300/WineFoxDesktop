@@ -4,7 +4,7 @@
  */
 import { el, $, $$, ic, esc, sanitizeName, sanitizeResourceName, fmtRelative, loadingState, copyText, STATUS_META, toast, downloadUrl, saveImageDialog } from "../utils.js";
 import { api } from "../api.js";
-import { JobPoller } from "../api.js";
+import { JobLifecycle } from "../job-lifecycle.js";
 import { store } from "../store.js";
 
 const STEPS_OPTS = [16, 20, 24, 28, 32, 40];
@@ -24,7 +24,7 @@ const LORA_REASON_LABELS = {
 export class GenerateView {
   constructor() {
     const defaults = store.get("settings")?.defaults || {};
-    this.poller = new JobPoller(
+    this.poller = new JobLifecycle(
       (job) => this.onJobUpdate(job),
       (job) => this.onJobDone(job),
       (err) => this.onJobError(err),
@@ -1378,8 +1378,7 @@ export class GenerateView {
     const button = $("#g-cancel", this.root);
     if (button) button.disabled = true;
     try {
-      await api.cancelJob(jobId);
-      this.poller.stop(jobId);
+      await this.poller.cancel(jobId);
       if (s.job?.id === jobId) {
         s.job = null;
         store.setJobTally(0, 0);

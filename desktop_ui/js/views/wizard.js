@@ -405,6 +405,12 @@ export class Wizard {
   page_finish() {
     const cat = this.catalog;
     const missing = (cat?.nodes || []).filter((n) => !n.installed);
+    const quickdraw = el("button", { class: "btn btn-primary", type: "button", id: "w-quickdraw" }, [ic("wand"), "试试快速出图"]);
+    quickdraw.addEventListener("click", async () => {
+      quickdraw.disabled = true;
+      await this.finish();
+      window.location.hash = "#/quickdraw";
+    });
     return [
       heroArt(),
       el("h2", { class: "h2" }, "一切就绪"),
@@ -428,6 +434,7 @@ export class Wizard {
         ]),
       ]),
       el("p", { class: "text-sm text-muted" }, "提示：之后可在「设置」中随时修改以上内容。"),
+      quickdraw,
     ];
   }
 }
