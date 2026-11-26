@@ -238,8 +238,21 @@ class ComfyUIExecutor:
                 vae = [str(x) for x in (data.get("vae") or [])]
                 controlnets = [str(x) for x in (data.get("controlnets") or [])]
                 upscalers = [str(x) for x in (data.get("upscalers") or [])]
-                unet = [str(x) for x in (data.get("unet") or data.get("diffusion_models") or [])]
+                for category in ("unet", "diffusion_models"):
+                    names = data.get(category)
+                    if isinstance(names, list):
+                        unet.extend(name for name in names if isinstance(name, str))
                 text_encoders = [str(x) for x in (data.get("text_encoders") or data.get("clip") or [])]
+            elif isinstance(data, list):
+                for category in ("diffusion_models", "unet"):
+                    if category not in data:
+                        continue
+                    try:
+                        names = await self._transport.get_json(f"/models/{category}", retries=1)
+                    except ComfyUIError:
+                        continue
+                    if isinstance(names, list):
+                        unet.extend(name for name in names if isinstance(name, str))
         except ComfyUIError:
             pass  # 旧版 ComfyUI 无 /models，走回退
         if not loras:

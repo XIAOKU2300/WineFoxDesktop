@@ -8,6 +8,7 @@
  */
 import { el, $, ic, esc, loadingState, toast, fmtBytes, fmtSpeed } from "./utils.js";
 import { api } from "./api.js";
+import { store } from "./store.js";
 
 function fmtEta(seconds) {
   if (seconds == null || !isFinite(seconds) || seconds <= 0) return "";
@@ -1179,6 +1180,8 @@ export class EnvSetupView {
     }
     try {
       const status = await api.setupScan({ root: result.path, force: true });
+      store.invalidateModelCatalog();
+      store.set("settings", null);
       this.selectedRoot = result.path;
       this.plan = null;
       this.profile = null;

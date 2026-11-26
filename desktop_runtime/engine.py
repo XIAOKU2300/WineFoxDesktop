@@ -43,6 +43,7 @@ from winefox_core.workflow_service import WorkflowEntry, WorkflowService
 
 from .config_adapter import ADULT_CONTENT_CONSENT_VERSION, DesktopConfigAdapter
 from .character_catalog import CharacterCatalogService
+from .comfyui_location import comfyui_is_local, comfyui_location
 from .llm_client import OpenAICompatibleLLMClient, resolve_provider
 from .lora_download import LoraDownloadService
 from .lora_library import LoraLibraryService, MATCH_REASONS
@@ -303,6 +304,7 @@ class DesktopEngine:
             preview_service=self.lora_preview,
             civitai_client_factory=self._civitai_client_for_library,
             profile_refiner=self.lora_profile_refiner,
+            local_connection=lambda: comfyui_is_local(self.config.snapshot()),
         )
         self.character_catalog = CharacterCatalogService(
             database=database,
@@ -784,15 +786,24 @@ class DesktopEngine:
                 continue
             self._update_job(int(row["id"]), "recovering")
             await self._queue.put(int(row["id"]))
-        # 启动后台扫一次本机 LoRA 目录：把已有权重登记进本地库（幂等、尽力而为）
-        # task 持引用防 GC，完成自清理
+        self._schedule_local_lora_scan()
+
+    def _schedule_local_lora_scan(self) -> None:
+        if not comfyui_is_local(self.config.snapshot()):
+            return
         if not hasattr(self, "_bg_tasks"):
             self._bg_tasks: set[asyncio.Task] = set()
-        scan_task = asyncio.create_task(self._background_scan_local_loras(), name="winefox-lora-scan-startup")
+        previous = getattr(self, "_local_scan_task", None)
+        if previous is not None and not previous.done():
+            previous.cancel()
+        scan_task = asyncio.create_task(self._background_scan_local_loras(), name="winefox-lora-scan")
+        self._local_scan_task = scan_task
         self._bg_tasks.add(scan_task)
         scan_task.add_done_callback(self._bg_tasks.discard)
 
     async def _background_scan_local_loras(self) -> None:
+        if not comfyui_is_local(self.config.snapshot()):
+            return
         try:
             result = await self.lora_library.scan_local_dir()
             added = int(result.get("added") or 0)
@@ -865,20 +876,51 @@ class DesktopEngine:
 
     async def probe_comfyui(self, payload: dict | None = None) -> dict[str, Any]:
         force = bool(isinstance(payload, Mapping) and payload.get("force"))
-        if not force and self._last_probe is not None and time.monotonic() - self._last_probe_at < 5.0:
-            return dict(self._last_probe)
+        for _ in range(2):
+            target = self._catalog_target()
+            if (
+                not force and self._last_probe is not None and getattr(self, "_last_probe_target", None) == target
+                and time.monotonic() - self._last_probe_at < 5.0
+            ):
+                return dict(self._last_probe)
+            task = self._probe_task
+            if task is None or task.done() or getattr(self, "_probe_task_target", None) != target:
+                task = asyncio.create_task(self._probe_comfyui_once())
+                self._probe_task = task
+                self._probe_task_target = target
+            try:
+                result = await asyncio.shield(task)
+            finally:
+                if self._probe_task is task and task.done():
+                    self._probe_task = None
+            if target == self._catalog_target():
+                return result
+        raise AppError(409, "COMFYUI_SETTINGS_CHANGED", "ComfyUI 设置正在切换，请重新打开模型目录")
 
-        task = self._probe_task
-        if task is None or task.done():
-            task = asyncio.create_task(self._probe_comfyui_once())
-            self._probe_task = task
+    def _catalog_target(self) -> tuple[str, str, int]:
         try:
-            return await asyncio.shield(task)
-        finally:
-            if self._probe_task is task and task.done():
-                self._probe_task = None
+            settings = self.config.snapshot()
+        except AppError:
+            settings = {}
+        comfy = settings.get("comfyui") or {}
+        return (
+            str(comfy.get("server_address") or comfy.get("address") or ""),
+            str(settings.get("comfyui_root") or ""),
+            getattr(self, "_catalog_revision", 0),
+        )
+
+    def catalog_settings_changed(self, *, rescan: bool) -> None:
+        self._catalog_revision = getattr(self, "_catalog_revision", 0) + 1
+        self._last_probe = None
+        if not rescan:
+            return
+        previous = getattr(self, "_local_scan_task", None)
+        if previous is not None and not previous.done():
+            previous.cancel()
+        self._schedule_local_lora_scan()
 
     async def _probe_comfyui_once(self) -> dict[str, Any]:
+        target = self._catalog_target()
         connection: ComfyUIServerConfig | None = None
         try:
             connection = self._connection_config()
@@ -958,11 +1000,13 @@ class DesktopEngine:
                 ]),
                 "workflow_compatible": None,
             }
-        self._last_probe = result
-        self._last_probe_at = time.monotonic()
-        if result.get("online"):
-            self._reconcile_lora_assets(result.get("loras", []))
-            self._schedule_lora_metadata_refresh(result.get("loras", []))
+        if target == self._catalog_target():
+            self._last_probe = result
+            self._last_probe_target = target
+            self._last_probe_at = time.monotonic()
+            if result.get("online") and comfyui_is_local(self.config.snapshot()):
+                self._reconcile_lora_assets(result.get("loras", []))
+                self._schedule_lora_metadata_refresh(result.get("loras", []))
         return result
 
     async def get_catalog(self) -> dict[str, Any]:
@@ -1009,19 +1053,28 @@ class DesktopEngine:
                 "missing_models": missing_models,
             })
         checkpoints = []
+        diffusion_models = []
         for kind in ("checkpoints", "unet"):
             for name in probe.get(kind, []):
                 bound_entries = model_bindings.get((kind, name), [])
                 families = {entry.family for entry in bound_entries if entry.family in {"anima", "illustrious"}}
                 family = next(iter(families)) if len(families) == 1 else "unknown"
-                if kind == "unet" and family != "anima":
-                    continue
-                checkpoints.append({
+                model = {
                     "id": name, "name": name, "label": Path(name).name,
                     "family": family, "kind": "unet" if kind == "unet" else "checkpoint",
                     "compat": "ready" if probe.get("online") else "missing",
                     "workflow_ids": [entry.workflow_id for entry in bound_entries],
-                })
+                }
+                if kind == "unet":
+                    supported = family == "anima"
+                    diffusion_models.append({
+                        **model, "supported": supported,
+                        "compat": model["compat"] if supported else "unsupported",
+                        "warning": "" if supported else "已检测到，当前版本暂不支持此模型族",
+                    })
+                    if not supported:
+                        continue
+                checkpoints.append(model)
         loras = [self._catalog_lora(name, inventory_names=probe.get("loras", [])) for name in probe.get("loras", [])]
         nodes = [
             {"name": name, "installed": False}
@@ -1035,6 +1088,8 @@ class DesktopEngine:
             "model_families": ["anima", "illustrious"],
             "workflows": workflows,
             "checkpoints": checkpoints,
+            "diffusion_models": diffusion_models,
+            "comfyui_location": comfyui_location(self.config.snapshot()),
             "loras": loras,
             "nodes": nodes,
             "missing_nodes": probe.get("missing_nodes", []),
@@ -1092,6 +1147,22 @@ class DesktopEngine:
 
     def lora_library_list(self, family: str | None = None, *, include_quarantined: bool = False) -> list[dict[str, Any]]:
         return self.lora_library.list(family, include_quarantined=include_quarantined)
+
+    async def lora_library_view(self, family: str | None, *, include_quarantined: bool) -> dict[str, Any]:
+        location = comfyui_location(self.config.snapshot())
+        if location["kind"] == "remote":
+            probe = await self.probe_comfyui()
+            location = comfyui_location(self.config.snapshot())
+            if location["kind"] == "remote":
+                online = bool(probe.get("online"))
+                return {
+                    **self.lora_library.remote_view(family, probe.get("loras", []) if online else [], online=online),
+                    "comfyui_location": location, "inventory_online": online,
+                }
+        return {
+            "items": self.lora_library_list(family, include_quarantined=include_quarantined),
+            "comfyui_location": location,
+        }
 
     def lora_library_get(self, asset_id: int) -> dict[str, Any]:
         return self.lora_library.get(asset_id)
@@ -2662,6 +2733,7 @@ class DesktopEngine:
                 "status": "ok" if connected and image_workflows and checkpoint_count else "warn",
             },
             "character_sources": self.characters_source_status(),
+            "comfyui_location": comfyui_location(settings),
             "queue": {"busy": self.busy(), "tasks": self.task_count()},
             "config_health": config_health,
             "checks": config_health,

@@ -21,6 +21,10 @@ export class LoraLibraryView {
     this.characterLibrary = new CharacterLibrary();
     this.family = store.get("settings")?.defaults?.family || "illustrious";
     this.items = [];
+    this.hiddenLocal = [];
+    this.remoteCatalog = false;
+    this.inventoryOnline = false;
+    this.connectionRevision = 0;
     this.loaded = false;
     this.loadError = "";
     this.loadToken = 0;
@@ -221,7 +225,7 @@ export class LoraLibraryView {
       el("div", { class: "lora-pane-heading" }, [
         el("div", {}, [
           el("h2", { id: "lora-lib-title" }, "已安装"),
-          el("p", {}, "维护别名、触发词和自动匹配状态。隔离会移动真实文件，但不会永久删除。"),
+          el("p", {}, this.remoteCatalog ? "当前连接的是远程 ComfyUI，LoRA 以服务器为准。" : "维护别名、触发词和自动匹配状态。"),
         ]),
         el("div", { class: "lora-statline", "aria-label": "本地 LoRA 状态" }, [
           el("span", {}, [el("b", {}, String(this.items.length)), " 当前模型族"]),
@@ -230,13 +234,17 @@ export class LoraLibraryView {
           quarantined ? el("span", {}, [el("b", {}, String(quarantined)), " 已隔离"]) : null,
         ]),
       ]),
+      this.hiddenLocal.length ? el("details", { class: "lora-hidden-local" }, [
+        el("summary", {}, `已隐藏 ${this.hiddenLocal.length} 个仅存在于本机的 LoRA`),
+        el("ul", {}, this.hiddenLocal.map((item) => el("li", {}, esc(item.filename)))),
+      ]) : null,
       el("div", { class: "lora-toolbar" }, [
         el("div", { class: "lora-filter-search grow" }, [
           ic("search"),
           el("input", { class: "input", id: "lora-local-query", type: "search", value: this.localQuery, placeholder: "搜索名称、别名或触发词", autocomplete: "off" }),
         ]),
         this.familySelect("lora-lib-family"),
-        el("label", { class: "check lora-quarantine-filter" }, [
+        this.remoteCatalog ? null : el("label", { class: "check lora-quarantine-filter" }, [
           el("input", { type: "checkbox", id: "lora-lib-quarantined", checked: this.showQuarantined }),
           el("span", { class: "box" }, [ic("check")]),
           el("span", {}, "显示已隔离"),
@@ -253,6 +261,9 @@ export class LoraLibraryView {
     if (this.loadError) return this.empty("无法读取 LoRA 库", this.loadError);
     const items = this.filteredItems();
     if (!items.length && this.localQuery) return this.empty("没有匹配结果", "换一个名称、别名或触发词试试。");
+    if (!items.length && this.remoteCatalog) return this.inventoryOnline
+      ? this.empty("服务器没有可用的 LoRA", "可在服务器安装 LoRA 后重新读取。")
+      : this.empty("暂时无法读取远程 LoRA", "检查 ComfyUI 连接后重试。");
     if (!items.length) return this.empty("当前模型族还没有 LoRA", "切换到“发现”搜索并安装，完成后会自动进入本地档案。", "去发现", "discover");
     return el("div", { class: "lora-library-rows" }, items.map((item) => this.libraryRow(item)));
   }
@@ -269,11 +280,16 @@ export class LoraLibraryView {
   async load() {
     const body = $("#lora-lib-body", this.root);
     const token = ++this.loadToken;
+    const revision = store.get("connectionCatalogRevision") || 0;
     if (body) body.replaceChildren(loadingState("正在读取 LoRA 库", { compact: true }));
     try {
       const result = await api.loraLibraryList(this.family, { include_quarantined: this.showQuarantined });
       if (token !== this.loadToken || !this.root?.isConnected) return;
-      this.items = Array.isArray(result?.items) ? result.items : [];
+      this.remoteCatalog = result?.comfyui_location?.kind === "remote";
+      this.inventoryOnline = result?.inventory_online === true;
+      this.hiddenLocal = Array.isArray(result?.hidden_local) ? result.hidden_local : [];
+      this.items = [...(result?.items || []), ...(result?.remote_items || []).map((item) => ({ ...item, readOnly: true }))];
+      this.connectionRevision = revision;
       this.loaded = true;
       this.loadError = "";
       this.renderTabs();
@@ -314,15 +330,15 @@ export class LoraLibraryView {
       el("div", { class: "lora-library-state" }, [
         quarantined ? el("span", { class: "badge warn" }, "已隔离") : el("span", { class: "badge ok" }, "已安装"),
         item.disabled ? el("span", { class: "badge danger" }, "匹配关闭") : null,
-        !this.hasChineseName(item) ? el("button", {
+        !item.readOnly && !this.hasChineseName(item) ? el("button", {
           class: "badge warn lora-missing-chinese", type: "button", "data-refine": item.id,
           title: "点此补全", "aria-label": `为 ${label} 生成中文别名`,
           disabled: quarantined || this.refineStarting || this.aliasRefinementRunning(),
         }, "无中文名") : null,
       ]),
-      el("div", { class: "lora-library-actions" }, [
+      item.readOnly ? null : el("div", { class: "lora-library-actions" }, [
         el("button", { class: "icon-btn", type: "button", "data-edit": item.id, title: "编辑档案", "aria-label": `编辑 ${label}` }, [ic("gear")]),
-        quarantined
+        this.remoteCatalog ? null : quarantined
           ? el("button", { class: "icon-btn", type: "button", "data-restore": item.id, title: "恢复文件", "aria-label": `恢复 ${label}` }, [ic("restore")])
           : el("button", { class: "icon-btn", type: "button", "data-quarantine": item.id, title: "隔离文件", "aria-label": `隔离 ${label}` }, [ic("trashOpen")]),
         quarantined ? null : el("button", {
@@ -1529,6 +1545,13 @@ export class LoraLibraryView {
   }
 
   activate() {
+    if (this.connectionRevision !== (store.get("connectionCatalogRevision") || 0)) {
+      this.items = [];
+      this.hiddenLocal = [];
+      this.loaded = false;
+      if (this.tab === "installed") this.renderWorkspace();
+      void this.load();
+    }
     if (this.tab === "characters") this.renderWorkspace();
   }
 

@@ -103,6 +103,7 @@ class LoraLibraryService:
         preview_service: Any = None,
         civitai_client_factory: Callable[..., Any] | None = None,
         profile_refiner: Any = None,
+        local_connection: Callable[[], bool] | None = None,
     ) -> None:
         self._db = db
         self.data_root = Path(data_root)
@@ -115,6 +116,7 @@ class LoraLibraryService:
         self.preview_service = preview_service
         self.civitai_client_factory = civitai_client_factory
         self.profile_refiner = profile_refiner
+        self._local_connection = local_connection
         self._preview_backfilled: set[int] = set()
 
     # -- 配置 ----------------------------------------------------------------
@@ -147,7 +149,8 @@ class LoraLibraryService:
         mode = str(settings.get("mode") or "auto").strip().lower()
         source = str(getattr(asset, "source", "") or "").strip().lower()
         if (
-            mode == "comfyui_bridge"
+            (self._local_connection is not None and not self._local_connection())
+            or mode == "comfyui_bridge"
             or source == "comfyui_bridge"
             or (source == "inventory" and self._local_dir_root() is None)
         ):
@@ -260,6 +263,30 @@ class LoraLibraryService:
             records = [r for r in records if r.state != "quarantined"]
         self._schedule_preview_backfill(records)
         return [self._asset_public(r) for r in records]
+
+    def remote_view(self, family: str | None, inventory: list[str], *, online: bool) -> dict[str, Any]:
+        names: dict[str, str] = {}
+        for raw_name in inventory:
+            try:
+                name = normalize_relative_path(raw_name.replace("\\", "/"))
+            except (AttributeError, ValueError):
+                continue
+            if name and _public_text(name, 200) == name:
+                names.setdefault(lora_path_key(name), name)
+        records = self.asset_store.list(include_disabled=True, limit=_MAX_LIST)
+        items, hidden = [], []
+        for record in records:
+            key = lora_path_key(record.comfy_key or record.filename)
+            if key in names and (not family or record.model_family == family) and record.state != "quarantined":
+                items.append(self._asset_public(record))
+            elif online and key not in names and record.source == "local":
+                hidden.append({"filename": _public_text(record.filename, 200), "family": record.model_family})
+        known = {lora_path_key(item["comfy_key"] or item["filename"]) for item in items}
+        remote_items = [
+            {"filename": name, "name": name.rsplit("/", 1)[-1], "family": "any", "source": "remote"}
+            for key, name in names.items() if key not in known
+        ]
+        return {"items": items, "remote_items": remote_items, "hidden_local": hidden, "hidden_local_count": len(hidden)}
 
     def _schedule_preview_backfill(self, records: list) -> None:
         """旧版本安装的资产可能没有预览：后台按 Civitai 版本信息补全缩略图。
@@ -603,6 +630,7 @@ class LoraLibraryService:
         """扫描本机 LoRA 目录（local_dir / ComfyUI 根目录推导 / 应用数据目录），
         把已有权重文件登记进本地库并尽量关联角色档案。幂等：已登记的跳过。
         """
+        self._require_local_scan()
         dirs = self._source_dirs()
         profiles_by_file: dict[str, tuple[str, str, str]] = {}
         for family in SUPPORTED_MODEL_FAMILIES:
@@ -615,6 +643,7 @@ class LoraLibraryService:
         # 文件系统扫描放线程池：大目录 iterdir/is_file/resolve 是同步 IO，
         # 直接跑会阻塞事件循环（启动后台扫描、设置保存自动扫描都会触发）
         candidates = await asyncio.to_thread(self._scan_lora_files, dirs)
+        self._require_local_scan()
         profile_names = LoraNameIndex(profiles_by_file)
         candidate_names = LoraNameIndex(filename for filename, _ in candidates)
         known: set[tuple[str, str]] = set()
@@ -626,6 +655,7 @@ class LoraLibraryService:
         imported_profiles = 0
         refine_items = []
         for filename, parent_lower in candidates:
+            self._require_local_scan()
             key = lora_path_key(filename)
             if not key:
                 continue
@@ -645,6 +675,7 @@ class LoraLibraryService:
                 path = next((base / filename for base in dirs if (base / filename).is_file()), None)
                 if path is not None:
                     family, profile = await asyncio.to_thread(local_lora_profile, path, filename, family)
+                    self._require_local_scan()
                     if profile is not None:
                         display_key = str(profile.get("character") or filename)
                         if self.profile_store.get(family, display_key) is not None:
@@ -677,6 +708,10 @@ class LoraLibraryService:
             "scanned_dirs": [str(d) for d in dirs],
             "refinement": refinement,
         }
+
+    def _require_local_scan(self) -> None:
+        if self._local_connection is not None and not self._local_connection():
+            raise AppError(409, "LORA_REMOTE_SCAN_DISABLED", "当前连接的是远程 ComfyUI，LoRA 以服务器为准")
 
     @staticmethod
     def _scan_lora_files(dirs: list[Path]) -> list[tuple[str, str]]:

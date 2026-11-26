@@ -103,6 +103,13 @@ export class DiagnosticsView {
     const cf = d.comfyui || {};
     const nodes = d.nodes || {};
     const catalog = d.catalog || {};
+    const location = d.comfyui_location;
+    const locationReason = {
+      loopback_and_root: "回环地址，且已选根目录存在",
+      non_loopback: "连接地址不是回环地址",
+      missing_root: "回环地址，未找到已选根目录",
+      invalid_address: "没有有效的 ComfyUI 地址",
+    };
     const cfg = Array.isArray(d.config_health) ? d.config_health : [];
     const failures = Array.isArray(d.failures) ? d.failures : [];
     const connected = Boolean(cf.connected ?? cf.online ?? cf.status === "ok");
@@ -129,6 +136,8 @@ export class DiagnosticsView {
           : el("span", { class: "badge ok" }, "无缺失项"),
         esc(nodes.detail || "节点数据来自最近一次连接检测"),
       ),
+      location ? this.item("ComfyUI 位置", location.kind === "local" ? "本机" : "远程",
+        locationReason[location.reason] || "") : null,
       this.item("工作流", esc(workflowReady), esc(`${catalog.valid_workflows ?? 0} 个结构校验通过`), "仅统计图像工作流"),
       this.item("模型资源", esc(`${catalog.checkpoints ?? 0} / ${catalog.loras ?? 0}`), "checkpoint / LoRA", esc(`已载入 ${catalog.lora_profiles ?? 0} 份别名档案`)),
     ]);

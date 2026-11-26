@@ -1546,6 +1546,9 @@ html[data-motion="reduce"] .quickdraw-view .qd-progress i { transition: none; }
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-xs);
 }
+.lora-hidden-local { padding-block: var(--sp-2); color: var(--text-2); font-size: var(--fs-sm); }
+.lora-hidden-local summary { cursor: pointer; }
+.lora-hidden-local ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
 
 /* 密钥状态行 */
 .secret-row {

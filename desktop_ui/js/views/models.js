@@ -16,12 +16,14 @@ export class ModelsView {
     this.resourcePageFrame = null;
     this.paginationState = null;
     this.loadToken = 0;
+    this.connectionRevision = 0;
   }
 
   async mount(container) {
     this.root = container;
     this.render();
     this.data = store.get("models");
+    this.connectionRevision = store.get("connectionCatalogRevision") || 0;
     store.set("models", null);
     if (this.data) {
       this.renderBody();
@@ -38,12 +40,12 @@ export class ModelsView {
       el("div", { class: "view-head" }, [
         el("div", {}, [
           el("h1", { class: "h1" }, "模型与环境"),
-          el("div", { class: "lead" }, "检查 Checkpoint、自定义节点与当前 ComfyUI 环境。LoRA 统一在专属工作台中管理。"),
+          el("div", { class: "lead" }, "查看当前 ComfyUI 的主模型、自定义节点与环境。"),
         ]),
         el("button", { class: "btn btn-sm", id: "m-refresh", type: "button" }, [ic("refresh"), esc("重新扫描")]),
       ]),
       el("div", { class: "family-tabs", role: "tablist", "aria-label": "资源类型" }, [
-        ["checkpoints", "Checkpoint 主模型"], ["nodes", "自定义节点"], ["env", "环境配置"],
+        ["checkpoints", "主模型"], ["nodes", "自定义节点"], ["env", "环境配置"],
       ].map(([id, label]) => {
         const b = el("button", { class: "cat-chip", type: "button", role: "tab", "aria-selected": this.tab === id ? "true" : "false", dataset: { tab: id } }, esc(label));
         b.addEventListener("click", () => { this.tab = id; this.renderTabs(); this.renderBody(); });
@@ -51,7 +53,7 @@ export class ModelsView {
       })),
       el("div", { id: "m-body", class: "stack-3" }, [loadingState("正在读取模型目录")]),
     );
-    $("#m-refresh")?.addEventListener("click", () => this.load({ force: true }));
+    $("#m-refresh", this.root)?.addEventListener("click", () => this.load({ force: true }));
   }
 
   renderTabs() {
@@ -62,7 +64,8 @@ export class ModelsView {
 
   async load({ force = false } = {}) {
     const token = ++this.loadToken;
-    const body = $("#m-body");
+    const revision = store.get("connectionCatalogRevision") || 0;
+    const body = $("#m-body", this.root);
     if (!body) return;
     this.teardownPagination();
     body.replaceChildren(loadingState("正在扫描模型与环境"));
@@ -71,6 +74,7 @@ export class ModelsView {
       const data = await api.models();
       if (token !== this.loadToken) return;
       this.data = data;
+      this.connectionRevision = revision;
       store.set("catalog", data);
       this.renderBody();
       this.loaded = true;
@@ -81,7 +85,7 @@ export class ModelsView {
   }
 
   renderBody() {
-    const body = $("#m-body");
+    const body = $("#m-body", this.root);
     if (!body) return;
     this.teardownPagination();
     this.paginationState = null;
@@ -91,25 +95,36 @@ export class ModelsView {
     }
     this.envView?.dispose();
     const d = this.data || {};
+    const primaryModels = this.primaryModels(d);
     const summary = el("div", { class: "row wrap gap-2" }, [
-      el("span", { class: "badge ok" }, esc(`${(d.checkpoints || []).length} 个 checkpoint`)),
+      el("span", { class: "badge ok" }, esc(`${primaryModels.length} 个主模型`)),
       el("span", { class: "badge warn" }, esc(`${(d.missing_nodes || []).length} 个节点缺失`)),
     ]);
     let list;
-    if (this.tab === "checkpoints") list = this.checkpointList(d.checkpoints || []);
+    if (this.tab === "checkpoints") list = this.checkpointList(primaryModels);
     else list = this.nodeList(d);
     body.replaceChildren(summary, list);
     this.setupPagination();
   }
 
+  primaryModels(catalog) {
+    const diffusion = catalog.diffusion_models || [];
+    const listed = new Set(diffusion.map((item) => item.name));
+    return [
+      ...(catalog.checkpoints || []).filter((item) => item.kind !== "unet" || !listed.has(item.name)),
+      ...diffusion,
+    ];
+  }
+
   checkpointList(items) {
-    if (!items.length) return this.empty("未检测到 checkpoint", "将模型放入 ComfyUI 的 models/checkpoints 目录后重新扫描。");
+    if (!items.length) return this.empty("未检测到主模型", "请检查当前 ComfyUI 的 checkpoints 或 diffusion_models 目录。");
     return this.resourceList(items, "checkpoints", (m) => {
       const name = sanitizeResourceName(m.name);
       const row = el("div", { class: "model-row" + (m.compat === "missing" ? " missing" : m.compat === "incompatible" ? " incompatible" : "") }, [
         el("div", { class: "grow" }, [
-          this.copyableName(name, "Checkpoint"),
-          el("div", { class: "m-sub" }, esc(`${m.family || "通用"} · ${fmtBytes(m.size)}`)),
+          this.copyableName(name, m.kind === "unet" ? "扩散模型" : "Checkpoint"),
+          el("div", { class: "m-sub" }, esc([m.kind === "unet" ? "扩散模型" : "Checkpoint",
+            m.family === "unknown" ? "未识别模型族" : m.family, m.size && fmtBytes(m.size)].filter(Boolean).join(" · "))),
         ]),
         this.compatBadge(m),
         el("span", { class: "m-warn" }, esc(m.missing_reason || m.warning || "")),
@@ -119,6 +134,7 @@ export class ModelsView {
   }
 
   compatBadge(m) {
+    if (m.supported === false) return el("span", { class: "badge warn" }, "暂不支持");
     if (m.compat === "ready") return el("span", { class: "badge ok" }, "可用");
     if (m.compat === "missing") return el("span", { class: "badge warn" }, "缺失");
     if (m.compat === "incompatible") return el("span", { class: "badge danger" }, "不兼容");
@@ -252,6 +268,10 @@ export class ModelsView {
   }
 
   activate() {
+    if (this.connectionRevision !== (store.get("connectionCatalogRevision") || 0)) {
+      void this.load();
+      return;
+    }
     if (this.tab === "env" && this.root) {
       const body = $("#m-body", this.root);
       if (body) this.mountEnv(body);

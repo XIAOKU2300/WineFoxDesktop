@@ -51,6 +51,12 @@ class SanitizerUrlSafetyTests(unittest.TestCase):
         self.assertNotIn("F:", cleaned)
         self.assertIn("big.safetensors", cleaned)
 
+    def test_executor_only_keeps_the_url_origin(self) -> None:
+        cleaned = _sanitize_error_text("下载 https://fixture-user:fixture-pass@example.test/hidden?foo=fixture-query 失败")
+        self.assertIn("https://example.test", cleaned)
+        for value in ("fixture-user", "fixture-pass", "hidden", "fixture-query"):
+            self.assertNotIn(value, cleaned)
+
 
 class NetworkErrorTranslationTests(unittest.TestCase):
     def test_cannot_connect_translated(self) -> None:

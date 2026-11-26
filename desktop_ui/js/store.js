@@ -24,6 +24,12 @@ export const store = {
     listeners.forEach((fn) => fn(k, v));
   },
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  invalidateModelCatalog() {
+    store.set("catalog", null);
+    store.set("models", null);
+    store.set("diagnostics", null);
+    store.set("connectionCatalogRevision", (state.connectionCatalogRevision || 0) + 1);
+  },
   applyTheme() {
     const t = ["dark", "pink"].includes(state.theme) ? state.theme : "light";
     document.documentElement.dataset.theme = t;

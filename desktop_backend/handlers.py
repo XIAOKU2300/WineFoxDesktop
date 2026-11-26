@@ -103,11 +103,13 @@ async def handle_health(request: web.Request) -> web.Response:
 
 
 async def handle_get_settings(request: web.Request) -> web.Response:
+    from desktop_runtime.comfyui_location import comfyui_location
+
     config = _ctx(request).get("config")
     if config is None:
         raise AppError(503, "not_configured", "配置存储未注入")
     settings = await config.get_settings()
-    return _json(mask_settings(settings))
+    return _json({**mask_settings(settings), "comfyui_location": comfyui_location(settings)})
 
 
 def _notify_character_settings_changed(request: web.Request) -> None:
@@ -118,6 +120,8 @@ def _notify_character_settings_changed(request: web.Request) -> None:
 
 
 async def handle_patch_settings(request: web.Request) -> web.Response:
+    from desktop_runtime.comfyui_location import comfyui_location
+
     config = _ctx(request).get("config")
     if config is None:
         raise AppError(503, "not_configured", "配置存储未注入")
@@ -125,7 +129,13 @@ async def handle_patch_settings(request: web.Request) -> web.Response:
     updated = await config.patch_settings(patch)
     if {"character_recognition", "ai_provider", "lora_download"} & patch.keys():
         _notify_character_settings_changed(request)
-    return _json(mask_settings(updated))
+    rescan = bool({"comfyui", "comfyui_root", "lora_download"} & patch.keys())
+    if rescan or {"auth", "tls"} & patch.keys():
+        engine = _ctx(request).get("engine")
+        notify = getattr(engine, "catalog_settings_changed", None)
+        if callable(notify):
+            notify(rescan=rescan)
+    return _json({**mask_settings(updated), "comfyui_location": comfyui_location(updated)})
 
 
 async def _resolve_ai_test_client(request: web.Request):
@@ -414,6 +424,9 @@ async def handle_lora_library_list(request: web.Request) -> web.Response:
     if family is not None and family not in {"anima", "illustrious"}:
         raise ValidationError("模型族必须是 anima 或 illustrious")
     include_quarantined = str(request.query.get("include_quarantined") or "").strip().lower() in {"1", "true", "yes", "on"}
+    view = getattr(engine, "lora_library_view", None)
+    if callable(view):
+        return _json(await view(family, include_quarantined=include_quarantined))
     return _json({"items": engine.lora_library_list(family, include_quarantined=include_quarantined)})
 
 

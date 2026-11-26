@@ -161,6 +161,7 @@ class DesktopReviewStorageTests(unittest.IsolatedAsyncioTestCase):
         engine._cancel_requested = set()
         engine._current_job_id = None
         engine.lora_download_jobs = SimpleNamespace(mark_interrupted=lambda: None)
+        engine.config = SimpleNamespace(snapshot=dict)
         engine._background_scan_local_loras = AsyncMock()
         engine._run_job = AsyncMock()
         try:

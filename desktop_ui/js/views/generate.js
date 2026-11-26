@@ -93,7 +93,12 @@ export class GenerateView {
       const button = $("#g-submit", this.root);
       if (button) { button.disabled = true; button.replaceChildren(ic("refresh"), "正在更新 LoRA…"); }
       try {
-        store.set("catalog", await api.catalog());
+        const catalog = await api.catalog();
+        store.set("catalog", catalog);
+        const available = new Set((catalog.loras || []).map((item) => item.name || item.id));
+        for (const name of this.state.loras.keys()) {
+          if (!available.has(name)) this.state.loras.delete(name);
+        }
       } catch { /* 连接暂时不可用时仍可编辑提示词。 */ }
       finally {
         this.state.catalogRefreshing = false;

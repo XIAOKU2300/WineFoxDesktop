@@ -336,14 +336,24 @@ def _sanitize_error_text(value: str) -> str:
     盘符前是字母/数字时不是盘符（如 ``http://`` 里的 ``p:/``），必须排除，
     否则 URL 会被截成 ``htt[path]``。
     """
+    def redact_url(match):
+        try:
+            parsed = urlsplit(match.group())
+            host = parsed.hostname
+            if host and re.fullmatch(r"[a-zA-Z0-9.-]+", host):
+                return f"{parsed.scheme}://{host}"
+        except ValueError:
+            pass
+        return "[URL]"
+
     lines = []
     for line in value.splitlines():
         if re.search(r"(?i)\b(?:token|authorization|bearer|cookie|password|api[_ -]?key|private[_ -]?key|secret)\b", line):
             lines.append("[已隐藏凭据相关输出]")
             continue
-        line = re.sub(r"https?://[^\s'\"<>]+", "[URL]", line, flags=re.IGNORECASE)
+        line = re.sub(r"https?://[^\s'\"<>]+", redact_url, line, flags=re.IGNORECASE)
         pattern = r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n,;\"']*|\\\\[^\r\n,;\"']*"
-        lines.append(re.sub(pattern, "[本机路径]", line))
+        lines.append(re.sub(pattern, lambda match: re.split(r"[\\/]", match.group())[-1] or "[本机路径]", line))
     return "\n".join(lines)[-500:]
 
 

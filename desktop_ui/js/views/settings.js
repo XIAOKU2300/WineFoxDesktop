@@ -60,9 +60,16 @@ export class SettingsView {
     return typeof this[`sec_${section}`] === "function" ? section : null;
   }
 
-  activate() {
+  async activate() {
     const section = this.consumeSectionRequest();
     if (section) this.activateSection(section);
+    if (store.get("settings")) return;
+    try {
+      this.settings = await withDeadline((signal) => api.settings({ signal }), 6000, "读取设置超时");
+      store.set("settings", this.settings);
+      this.sectionNodes.delete("lora");
+      if (this.section === "lora") this.renderBody();
+    } catch { /* Keep the settings draft if refreshing fails. */ }
   }
 
   render() {
@@ -177,6 +184,8 @@ export class SettingsView {
   /* ---------- LoRA 下载 ---------- */
   sec_lora() {
     const l = this.settings?.lora_download || {};
+    const remote = this.settings?.comfyui_location?.kind === "remote";
+    const scanHint = remote ? "当前连接的是远程 ComfyUI，LoRA 以服务器为准" : "扫描本机 LoRA 目录，把已有文件登记进本地库";
     return [
       el("div", { class: "section-card" }, [
         el("div", { class: "sec-head" }, [
@@ -197,9 +206,9 @@ export class SettingsView {
             el("label", { for: "s-lora-dir" }, "本地下载目录"),
             el("div", { class: "row gap-2" }, [
               this.input("s-lora-dir", l.local_dir || "", { placeholder: "ComfyUI 的 models/loras 目录，可留空自动识别", autocomplete: "off", spellcheck: "false" }),
-              el("button", { class: "btn btn-sm", type: "button", id: "s-lora-scan", title: "扫描本机 LoRA 目录，把已有文件登记进本地库" }, [ic("refresh"), esc("扫描本机 LoRA")]),
+              el("button", { class: "btn btn-sm", type: "button", id: "s-lora-scan", disabled: remote, title: scanHint }, [ic("refresh"), esc("扫描本机 LoRA")]),
             ]),
-            el("span", { class: "hint" }, "指向 ComfyUI 实际读取的 models/loras；留空时若已知本机 ComfyUI 根目录（环境中心选择或从零装机）会自动推导。已有文件可点「扫描本机 LoRA」自动登记并匹配角色。"),
+            el("span", { class: "hint" }, remote ? scanHint : "可留空，使用已选 ComfyUI 根目录下的 models/loras。"),
           ]),
           el("div", { class: "field" }, [
             el("label", { for: "s-lora-proxy" }, "搜索与下载代理（可选）"),
@@ -775,7 +784,7 @@ export class SettingsView {
   }
 
   async scanLocalLoras(btn) {
-    if (this.scanningLoras) return;
+    if (this.scanningLoras || this.settings?.comfyui_location?.kind === "remote") return;
     this.scanningLoras = true;
     if (btn) disabledButton(btn, true, "扫描中…");
     try {
@@ -788,6 +797,7 @@ export class SettingsView {
           : "扫描完成：目录里没有新文件（已登记的自动跳过）",
         "ok",
       );
+      store.invalidateModelCatalog();
     } catch (e) {
       toast("扫描失败：" + e.message, "err");
     } finally {
@@ -1155,14 +1165,13 @@ export class SettingsView {
       const updated = await withDeadline((signal) => api.saveSettings(patch, { signal }), 8000, "保存设置超时，已取消本次请求");
       this.settings = updated || { ...this.settings, ...patch };
       store.set("settings", this.settings);
+      if (["comfyui", "tls", "auth", "lora"].includes(section)) store.invalidateModelCatalog();
       if (section === "character_recognition") store.set("charactersDirty", true);
       // Keep the currently visible controls untouched. Dropping only this
       // cached reference makes the normalized server values appear the next
       // time the section is opened without discarding drafts in other tabs.
       this.sectionNodes.delete(section);
       toast("已保存", "ok");
-      // LoRA 设置保存后自动扫描登记本机目录（后台进行，不打断用户）
-      if (section === "lora") void this.scanLocalLoras();
     } catch (error) {
       toast("保存失败：" + error.message, "err");
     } finally {
