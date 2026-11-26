@@ -49,7 +49,7 @@ test("T2 split strengths survive prompt edits and restore defaults explicitly", 
 
 test("T2 automatic confirmation uses edited strengths after a new preview", async () => {
   const { env, view } = await generation(); const match = { name: "miku.safetensors", strength_model: .8, strength_clip: .7 };
-  env.api.loraMatchPreview = async () => ({ matches: [match] });
+  env.api.characterPreview = async () => ({ matches: [match] });
   view.setLoraStrength(match, "strength_model", .5);
   view.scheduleAutoLoraPreview(); await view.runAutoLoraPreview(view._autoPreviewPending);
   await view.submit();
@@ -154,7 +154,7 @@ test("T2 history replay preserves an explicitly empty actual LoRA selection", as
   } });
   env.document.body.querySelector("#pv-reuse").listeners.click();
   env.store.set("catalog", { loras: [], workflows: [] });
-  env.api.loraMatchPreview = async () => ({ matches: [{ name: "a", strength_model: .8 }] });
+  env.api.characterPreview = async () => ({ matches: [{ name: "a", strength_model: .8 }] });
   await view.activate();
   if (view._autoPreviewPending) await view.runAutoLoraPreview(view._autoPreviewPending);
   await view.submit();
@@ -166,7 +166,7 @@ test("T2 preview preserves the full source prompt while limiting matching text",
   const source = "初音未来\n  在海边\t" + "a".repeat(2200);
   view.state.params.prompt = `  ${source}  `;
   let preview;
-  env.api.loraMatchPreview = async (payload) => { preview = payload; return { matches: [] }; };
+  env.api.characterPreview = async (payload) => { preview = payload; return { matches: [] }; };
   view.scheduleAutoLoraPreview();
   await view.runAutoLoraPreview(view._autoPreviewPending);
   assert.equal(preview.source_prompt, source);
@@ -177,7 +177,7 @@ test("T2 preview preserves the full source prompt while limiting matching text",
 
 test("T2 prompts over 4000 characters skip preview and cannot reuse prior confirmations", async () => {
   const { env, view } = await generation(); let calls = 0;
-  env.api.loraMatchPreview = async () => { calls++; return { matches: [{ name: "a", strength_model: .8 }] }; };
+  env.api.characterPreview = async () => { calls++; return { matches: [{ name: "a", strength_model: .8 }] }; };
   view.scheduleAutoLoraPreview();
   await view.runAutoLoraPreview(view._autoPreviewPending);
   view.state.params.prompt = "初".repeat(4001);

@@ -97,6 +97,26 @@ def _lora_download_patch(value: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _character_settings_patch(value: Any) -> dict[str, Any]:
+    from .character_catalog import validate_base_url
+
+    allowed = {"enabled", "base_url", "appearance_default"}
+    if not isinstance(value, dict) or set(value) - allowed:
+        raise AppError(422, "CONFIG_INVALID", "角色识别设置格式无效")
+    cleaned = {}
+    for key, item in value.items():
+        if key in {"enabled", "appearance_default"}:
+            if not isinstance(item, bool):
+                raise AppError(422, "CONFIG_INVALID", "角色识别开关必须是布尔值")
+            cleaned[key] = item
+        else:
+            try:
+                cleaned[key] = validate_base_url(item)
+            except (ValueError, TypeError):
+                raise AppError(422, "CONFIG_INVALID", "角色数据源必须是受支持的官方 HTTPS 地址") from None
+    return cleaned
+
+
 def normalize_civitai_cookie(value: Any) -> str:
     """把用户随手粘贴的内容清洗成 Cookie 请求头值。
 
@@ -176,6 +196,11 @@ class DesktopConfigAdapter:
             "defaults": {"family": "illustrious", "workflow": "workflow_api.json", "width": 832, "height": 1216},
             "wizard": {"completed": False},
             "consents": {"adult_content": ""},
+            "character_recognition": {
+                "enabled": True,
+                "base_url": "https://safebooru.donmai.us",
+                "appearance_default": False,
+            },
         }
         self._load_desktop()
 
@@ -190,9 +215,14 @@ class DesktopConfigAdapter:
                 public_value = {
                     key: item
                     for key, item in value.items()
-                    if key not in _PROVIDER_FIELDS and key not in {"lora_download", "consents"}
+                    if key not in _PROVIDER_FIELDS and key not in {"lora_download", "consents", "character_recognition"}
                 }
                 _merge(self._desktop, public_value)
+                if "character_recognition" in value:
+                    try:
+                        _merge(self._desktop["character_recognition"], _character_settings_patch(value["character_recognition"]))
+                    except AppError:
+                        pass
                 consents = value.get("consents")
                 if isinstance(consents, dict) and consents.get("adult_content") == ADULT_CONTENT_CONSENT_VERSION:
                     self._desktop["consents"]["adult_content"] = ADULT_CONTENT_CONSENT_VERSION
@@ -267,6 +297,10 @@ class DesktopConfigAdapter:
     async def patch_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict):
             raise AppError(422, "CONFIG_INVALID", "设置必须是 JSON 对象")
+        character_patch = (
+            _character_settings_patch(patch["character_recognition"])
+            if "character_recognition" in patch else None
+        )
         if "consents" in patch:
             consents = patch["consents"]
             if (
@@ -320,6 +354,8 @@ class DesktopConfigAdapter:
                     _merge(self._desktop[key], cleaned)
             if "consents" in patch:
                 _merge(self._desktop["consents"], patch["consents"])
+            if character_patch is not None:
+                _merge(self._desktop["character_recognition"], character_patch)
             lora_download = patch.get("lora_download")
             if isinstance(lora_download, dict):
                 _merge(self._desktop["lora_download"], _lora_download_patch(lora_download))

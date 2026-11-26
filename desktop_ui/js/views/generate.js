@@ -6,6 +6,7 @@ import { el, $, $$, ic, esc, sanitizeName, sanitizeResourceName, fmtRelative, lo
 import { api } from "../api.js";
 import { JobLifecycle } from "../job-lifecycle.js";
 import { store } from "../store.js";
+import { characterName, characterTags, characterThumb, CHARACTER_SOURCES, characterDegradedMessage, characterReplayParams } from "../character-ui.js";
 
 const STEPS_OPTS = [16, 20, 24, 28, 32, 40];
 const CFG_OPTS = [3.5, 5, 6, 7, 8, 10, 12];
@@ -49,6 +50,11 @@ export class GenerateView {
       autoLoraBusy: false,
       autoLoraPreviewReady: false,
       autoLoraPreviewDirty: false,
+      characterMatches: [],
+      characterCandidates: [],
+      characterPreviewReady: false,
+      characterRecognition: null,
+      includeCharacterAppearance: store.get("settings")?.character_recognition?.appearance_default === true,
       waitingForLora: false,
       catalogRefreshing: false,
       submitting: false,
@@ -79,6 +85,9 @@ export class GenerateView {
 
   async activate() {
     this.active = true;
+    if (!this.characterAppearanceEdited) {
+      this.state.includeCharacterAppearance = store.get("settings")?.character_recognition?.appearance_default === true;
+    }
     if (!store.get("catalog")) {
       this.state.catalogRefreshing = true;
       const button = $("#g-submit", this.root);
@@ -104,6 +113,7 @@ export class GenerateView {
     this.active = false;
     this.cancelAutoLoraPreview();
     this.state.autoLoraPreviewReady = false;
+    this.state.characterPreviewReady = false;
     this._autoPreviewContext = null;
   }
 
@@ -645,6 +655,13 @@ export class GenerateView {
     if (Array.isArray(dbg.warnings) && dbg.warnings.length) {
       rows.push(["告警", dbg.warnings.join("；")]);
     }
+    const characters = dbg.character_recognition || s.job?.meta?.character_recognition || s.result?.job?.meta?.character_recognition;
+    if (characters) {
+      if (characters.matches?.length) rows.push(["识别角色", characters.matches.map((item) =>
+        `${characterName(item)} · ${characterTags(item)} · ${CHARACTER_SOURCES[item.source] || "角色资料"}`).join("；")]);
+      if (characters.applied_appearance?.length) rows.push(["补全外貌", characters.applied_appearance.join(", ")]);
+      if (characters.degraded) rows.push(["角色识别状态", characterDegradedMessage(characters)]);
+    }
     return el("div", { class: "gen-debug", id: "g-prompt-debug" }, [
       el("div", { class: "gen-debug-head" }, [
         el("b", {}, "提示词处理详情（调试）"),
@@ -810,6 +827,87 @@ export class GenerateView {
     const old = $("#g-autolora-panel", this.root);
     const next = this.autoLoraPanel();
     if (old && old.parentNode) old.replaceWith(next);
+    this.refreshCharacterPanel();
+  }
+
+  characterPanel() {
+    const s = this.state;
+    const enabled = store.get("settings")?.character_recognition?.enabled !== false;
+    const groups = new Map();
+    for (const item of s.characterCandidates) {
+      const key = item.matched_name || "待确认角色";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    return el("section", { class: "character-preview", id: "g-character-panel", hidden: !enabled, "aria-live": "polite" }, [
+      el("div", { class: "character-preview-heading" }, [
+        el("b", {}, "识别到的角色"),
+        el("label", { class: "character-appearance" }, [
+          el("input", { type: "checkbox", id: "g-character-appearance", checked: s.includeCharacterAppearance,
+            onchange: (event) => this.setCharacterAppearance(event.target.checked) }),
+          el("span", {}, "补全角色外貌"),
+        ]),
+      ]),
+      s.autoLoraBusy ? el("p", { class: "text-xs text-muted" }, "正在识别角色…") : null,
+      ...s.characterMatches.map((item) => el("div", { class: "character-match-row" }, [
+        characterThumb(item),
+        el("div", { class: "character-match-copy" }, [
+          el("b", {}, characterName(item)),
+          el("span", { class: "text-xs text-muted" }, item.work_tag || "未记录作品"),
+          el("span", { class: "character-tag-text" }, item.tag),
+        ]),
+        el("button", { class: "icon-btn", type: "button", title: `移除 ${characterName(item)}`, "aria-label": `移除 ${characterName(item)}`,
+          onclick: () => this.removeCharacter(item.tag) }, [ic("x")]),
+      ])),
+      ...[...groups.entries()].map(([name, candidates]) => {
+        const chosen = s.characterMatches.find((item) => item.matched_name === name)?.tag || "";
+        return el("label", { class: "character-candidate" }, [
+          el("span", {}, `${name} · 请选择角色`),
+          el("select", { class: "select", "aria-label": `${name} 的候选角色`, onchange: (event) => {
+            const candidate = candidates.find((item) => item.tag === event.target.value);
+            if (candidate) this.selectCharacter(candidate);
+            else {
+              s.characterMatches = s.characterMatches.filter((item) => item.matched_name !== name);
+              this.refreshCharacterPanel();
+            }
+          } }, [
+            el("option", { value: "", selected: !chosen }, "暂不选择"),
+            ...candidates.map((item) => el("option", { value: item.tag, selected: chosen === item.tag },
+              `${characterName(item)} · ${item.work_tag || item.tag}`)),
+          ]),
+        ]);
+      }),
+      characterDegradedMessage(s.characterRecognition) ? el("p", { class: "text-xs text-muted" }, characterDegradedMessage(s.characterRecognition)) : null,
+    ]);
+  }
+
+  refreshCharacterPanel() {
+    $("#g-character-panel", this.root)?.replaceWith(this.characterPanel());
+  }
+
+  removeCharacter(tag) {
+    this.state.characterMatches = this.state.characterMatches.filter((item) => item.tag !== tag);
+    this.refreshCharacterPanel();
+  }
+
+  selectCharacter(item) {
+    const matches = this.state.characterMatches.filter((entry) => entry.tag !== item.tag &&
+      (!item.matched_name || entry.matched_name !== item.matched_name));
+    this.state.characterMatches = [...matches, item].slice(0, 8);
+    this.refreshCharacterPanel();
+  }
+
+  setCharacterAppearance(enabled) {
+    const s = this.state;
+    const preserveSelections = this.sameAutoLoraContext(this._autoPreviewContext) && this._autoPreviewContext?.seq === s._autoPreviewSeq
+      ? {
+        loras: s.autoLoraPreviewReady ? s.autoLoraMatches.map((item) => item.name || item.key || item.filename) : null,
+        characters: s.characterPreviewReady ? s.characterMatches.map((item) => item.tag) : null,
+      } : this._autoPreviewPending?.preserveSelections;
+    this.characterAppearanceEdited = true;
+    s.includeCharacterAppearance = !!enabled;
+    this.scheduleAutoLoraPreview();
+    if (this._autoPreviewPending && preserveSelections) this._autoPreviewPending.preserveSelections = preserveSelections;
   }
 
   removeAutoLoraMatch(name) {
@@ -828,11 +926,16 @@ export class GenerateView {
     this.cancelAutoLoraPreview();
     s.autoLoraPreviewReady = false;
     s.autoLoraMatches = [];
+    s.characterPreviewReady = false;
+    s.characterMatches = [];
+    s.characterCandidates = [];
+    s.characterRecognition = null;
     this._autoPreviewContext = null;
     const context = this.autoLoraContext();
     const canPreview = !!context.prompt && Array.from(context.prompt).length <= LORA_SOURCE_PROMPT_LIMIT;
-    s.autoLoraPreviewDirty = canPreview && !s.loras.size && !!(s.job || s.submitting || !this.active);
-    if (!canPreview || s.loras.size || s.job || s.submitting || !this.active) {
+    const canRecognize = !s.loras.size || store.get("settings")?.character_recognition?.enabled !== false;
+    s.autoLoraPreviewDirty = canPreview && canRecognize && !!(s.job || s.submitting || !this.active);
+    if (!canPreview || !canRecognize || s.job || s.submitting || !this.active) {
       this.refreshAutoLoraPanel();
       return;
     }
@@ -845,16 +948,18 @@ export class GenerateView {
   }
 
   autoLoraContext() {
-    return { prompt: (this.state.params?.prompt || "").trim(), family: this.state.family, mode: this.state.mode };
+    return { prompt: (this.state.params?.prompt || "").trim(), family: this.state.family, mode: this.state.mode,
+      includeCharacterAppearance: this.state.includeCharacterAppearance };
   }
 
   sameAutoLoraContext(context) {
     const current = this.autoLoraContext();
-    return !!context && context.prompt === current.prompt && context.family === current.family && context.mode === current.mode;
+    return !!context && context.prompt === current.prompt && context.family === current.family && context.mode === current.mode &&
+      context.includeCharacterAppearance === current.includeCharacterAppearance;
   }
 
   async runAutoLoraPreview(pending) {
-    if (this._autoPreviewPending !== pending) return;
+    if (!pending || this._autoPreviewPending !== pending) return;
     const s = this.state;
     if (this._autoPreviewTimer != null) {
       clearTimeout(this._autoPreviewTimer);
@@ -865,18 +970,33 @@ export class GenerateView {
     let ready = false;
     try {
       const prompt = Array.from(pending.prompt.replace(/\s+/g, " ")).slice(0, LORA_MATCH_PROMPT_LIMIT).join("");
-      const result = await api.loraMatchPreview({
+      const result = await api.characterPreview({
         prompt, source_prompt: pending.prompt, family: pending.family,
+        include_character_appearance: pending.includeCharacterAppearance,
       }, { signal: controller.signal });
       if (pending.seq !== s._autoPreviewSeq || !this.root?.isConnected || !this.sameAutoLoraContext(pending)) return;
-      s.autoLoraPreviewReady = true;
-      s.autoLoraMatches = Array.isArray(result?.matches) ? result.matches : [];
+      s.autoLoraPreviewReady = !s.loras.size;
+      s.autoLoraMatches = !s.loras.size && Array.isArray(result?.matches) ? result.matches : [];
+      s.characterRecognition = result?.character_recognition || null;
+      s.characterPreviewReady = !!s.characterRecognition;
+      s.characterMatches = Array.isArray(s.characterRecognition?.matches) ? s.characterRecognition.matches.slice(0, 8) : [];
+      s.characterCandidates = Array.isArray(s.characterRecognition?.candidates) ? s.characterRecognition.candidates : [];
+      if (Array.isArray(pending.preserveSelections?.loras)) {
+        s.autoLoraMatches = s.autoLoraMatches.filter((item) => pending.preserveSelections.loras.includes(item.name || item.key || item.filename));
+      }
+      if (Array.isArray(pending.preserveSelections?.characters)) {
+        const available = [...s.characterMatches, ...s.characterCandidates];
+        s.characterMatches = pending.preserveSelections.characters.map((tag) => available.find((item) => item.tag === tag)).filter(Boolean);
+      }
       this._autoPreviewContext = { ...pending, revision: result?.revision };
       ready = true;
     } catch {
       if (pending.seq === s._autoPreviewSeq) {
         s.autoLoraPreviewReady = false;
         s.autoLoraMatches = [];
+        s.characterPreviewReady = false;
+        s.characterMatches = [];
+        s.characterCandidates = [];
       }
     } finally {
       pending.resolve(ready);
@@ -965,10 +1085,19 @@ export class GenerateView {
     });
     s.autoLoraPreviewReady = !s.loras.size && Array.isArray(last.auto_lora_confirmations);
     s.autoLoraPreviewDirty = false;
-    this._autoPreviewContext = s.autoLoraPreviewReady ? { ...this.autoLoraContext(), seq: s._autoPreviewSeq } : null;
+    s.characterPreviewReady = Array.isArray(last.character_confirmations);
+    s.characterMatches = s.characterPreviewReady ? [...new Set(last.character_confirmations)].slice(0, 8).map((tag) =>
+      ({ ...(last.characters || []).find((item) => item.tag === tag), tag })) : [];
+    s.characterCandidates = [];
+    s.characterRecognition = null;
+    this.characterAppearanceEdited = typeof last.include_character_appearance === "boolean";
+    s.includeCharacterAppearance = this.characterAppearanceEdited ? last.include_character_appearance
+      : store.get("settings")?.character_recognition?.appearance_default === true;
+    this._autoPreviewContext = s.autoLoraPreviewReady || s.characterPreviewReady
+      ? { ...this.autoLoraContext(), seq: s._autoPreviewSeq } : null;
     this.syncWorkflow();
     this.render();
-    if (!s.loras.size && !s.autoLoraPreviewReady) this.scheduleAutoLoraPreview();
+    if (!s.autoLoraPreviewReady && !s.characterPreviewReady) this.scheduleAutoLoraPreview();
   }
 
   promptAiWarning() {
@@ -1007,6 +1136,7 @@ export class GenerateView {
           el("label", { for: "g-prompt" }, "提示词"),
           el("textarea", { id: "g-prompt", class: "textarea", rows: 5, placeholder: "描述你想生成的画面…" }, p.prompt || ""),
           this.promptAiWarning(),
+          this.characterPanel(),
         ]),
         el("div", { class: "field" }, [
           el("label", { for: "g-neg" }, "负面提示词"),
@@ -1301,7 +1431,7 @@ export class GenerateView {
       }
       return;
     }
-    const previewReady = s.autoLoraPreviewReady && !s.autoLoraBusy
+    const previewReady = (s.autoLoraPreviewReady || s.characterPreviewReady) && !s.autoLoraBusy
       && Array.from((p.prompt || "").trim()).length <= LORA_SOURCE_PROMPT_LIMIT
       && this.sameAutoLoraContext(this._autoPreviewContext)
       && this._autoPreviewContext.seq === s._autoPreviewSeq;
@@ -1318,14 +1448,18 @@ export class GenerateView {
       workflow: s.workflow || null,
       loras: [...s.loras.entries()].map(([id, value]) => ({ id, ...this.loraStrengthPayload({ ...value, id }) })),
       ref_image: s.refImage ? { url: s.refImage.url } : null,
+      include_character_appearance: s.includeCharacterAppearance,
     };
     // 只有预览请求已成功完成时才发送确认数组。请求仍在进行或失败时省略
     // 该字段，让后端规则匹配正常兜底；成功预览后 [] 才表示用户明确全删。
-    if (previewReady) {
+    if (previewReady && !s.loras.size && s.autoLoraPreviewReady) {
       payload.auto_lora_confirmations = s.autoLoraMatches.map((m) => ({
         name: m.name || m.key || m.filename,
         ...this.loraStrengthPayload(m),
       }));
+    }
+    if (previewReady && s.characterPreviewReady) {
+      payload.character_confirmations = [...new Set(s.characterMatches.map((item) => item.tag).filter(Boolean))].slice(0, 8);
     }
     if (s.workflowOverrides) {
       Object.assign(payload, {
@@ -1346,6 +1480,8 @@ export class GenerateView {
       family: payload.family,
       workflow: payload.workflow,
       loras: payload.loras.map((item) => ({ ...item })),
+      include_character_appearance: payload.include_character_appearance,
+      ...(payload.character_confirmations ? { character_confirmations: [...payload.character_confirmations], characters: s.characterMatches.map((item) => ({ ...item })) } : {}),
       ...(payload.auto_lora_confirmations ? { auto_lora_confirmations: payload.auto_lora_confirmations.map((item) => ({ ...item })) } : {}),
     };
     // 保证 -1 随机时后端回传真实种子
@@ -1454,6 +1590,9 @@ export class GenerateView {
         } else {
           s.lastParams.auto_lora_confirmations = values;
         }
+      }
+      if (s.lastParams) {
+        Object.assign(s.lastParams, characterReplayParams(job.meta?.character_recognition || job.meta?.prompt_debug?.character_recognition));
       }
       s.result = { job, url: job.image.url };
       s.seed = job.seed ?? s.seed;

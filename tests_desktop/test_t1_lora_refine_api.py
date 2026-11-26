@@ -165,6 +165,7 @@ class RefineWiringTests(unittest.IsolatedAsyncioTestCase):
         engine._accepting = True
         engine.lora_download = Mock(stop=AsyncMock())
         engine.lora_profile_refiner = Mock(stop=AsyncMock())
+        engine.character_catalog = Mock(stop=AsyncMock())
         engine._lora_metadata_task = None
         engine._worker = None
         engine._current_job_id = None
@@ -176,6 +177,7 @@ class RefineWiringTests(unittest.IsolatedAsyncioTestCase):
             await engine.stop()
             self.assertTrue(scan.cancelled())
             engine.lora_profile_refiner.stop.assert_awaited_once()
+            engine.character_catalog.stop.assert_awaited_once()
         finally:
             scan.cancel()
             await asyncio.gather(scan, return_exceptions=True)

@@ -4,7 +4,7 @@
  * 图片全部为内联 SVG data URI（无任何外部请求）。
  */
 
-const SCENARIOS = new Set(["success", "queued", "fail", "offline", "history", "wizard", "unconfigured", "missing-model", "missing-node", "no-ai"]);
+const SCENARIOS = new Set(["success", "queued", "fail", "offline", "history", "wizard", "unconfigured", "missing-model", "missing-node", "no-ai", "character-offline"]);
 
 function svgImage(seed, label, w = 832, h = 1216) {
   const palette = [
@@ -57,6 +57,58 @@ FAKE_LORA_LIBRARY.forEach((item) => Object.assign(item, {
   strength_model: 0.75, strength_clip: 0.75, has_chinese_name: /[\u3400-\u9fff]/.test([item.character, ...item.aliases].join(" ")),
 }));
 
+// Handwritten development fixtures; these are not an imported character dataset.
+const FAKE_CHARACTERS = [
+  { tag: "hatsune_miku", name: "Hatsune Miku", work_tag: "vocaloid", zh_names: ["初音未来", "初音"], other_names: ["初音ミク", "Hatsune Miku"], appearance_tags: ["aqua_hair", "aqua_eyes", "twintails"] },
+  { tag: "furina_(genshin_impact)", name: "Furina", work_tag: "genshin_impact", zh_names: ["芙宁娜"], other_names: ["Furina"], appearance_tags: ["white_hair", "blue_eyes"] },
+  { tag: "alice_margatroid", name: "Alice Margatroid", work_tag: "touhou", zh_names: ["爱丽丝", "爱丽丝·玛格特罗依德"], other_names: ["Alice"], appearance_tags: ["blonde_hair", "blue_eyes"] },
+  { tag: "alice_(wonderland)", name: "Alice", work_tag: "alice_in_wonderland", zh_names: ["爱丽丝"], other_names: ["Alice"], appearance_tags: ["blonde_hair", "blue_eyes"] },
+].map((item, index) => ({
+  ...item, user_zh_names: [], source: "cache", post_count: 1000 - index * 100,
+  thumbnail_url: `/api/v1/characters/${encodeURIComponent(item.tag)}/thumbnail`, fetched_at: Date.now() / 1000,
+}));
+
+function mockCharacterRecognition(prompt, { enabled = true, appearance = false, confirmations, degraded = false } = {}) {
+  const text = String(prompt || "").toLowerCase();
+  const groups = new Map();
+  if (enabled) for (const item of FAKE_CHARACTERS) {
+    const names = [item.tag, item.name, ...item.zh_names, ...item.other_names].filter(Boolean);
+    const matchedName = names.sort((a, b) => b.length - a.length).find((name) => text.includes(name.toLowerCase()));
+    if (!matchedName) continue;
+    const key = matchedName.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...item, matched_name: matchedName });
+  }
+  const matches = [], candidates = [];
+  for (const items of groups.values()) {
+    if (items.length === 1) matches.push(items[0]);
+    else candidates.push(...items);
+  }
+  const selected = !enabled ? [] : Array.isArray(confirmations)
+    ? confirmations.map((tag) => [...matches, ...candidates].find((item) => item.tag === tag)).filter(Boolean) : matches;
+  const hasHairRequest = /(?:白发|黑发|蓝发|红发|金发|粉发|white[ _]hair|black[ _]hair|blue[ _]hair|red[ _]hair|blonde[ _]hair|pink[ _]hair)/i.test(text);
+  const resolved = selected.map((item) => ({
+    ...item, applied_appearance: appearance ? item.appearance_tags.filter((tag) => !(hasHairRequest && /_hair$/.test(tag))) : [],
+  }));
+  return {
+    matches: resolved, candidates, degraded, reason: degraded ? "network_unavailable" : "",
+    appearance_requested: appearance, applied_appearance: [...new Set(resolved.flatMap((item) => item.applied_appearance))],
+  };
+}
+
+function mockLoraPreview(body) {
+  const prompt = String(body.source_prompt || body.prompt || "").toLowerCase();
+  const family = body.family || "illustrious";
+  const matched = FAKE_LORA_LIBRARY.filter((item) => item.family === family && item.state === "installed" && !item.disabled &&
+    [item.name, item.character, ...item.aliases, ...item.triggers].filter(Boolean).some((name) => prompt.includes(name.toLowerCase())));
+  return {
+    prompt: body.prompt || "", family,
+    matches: matched.slice(0, Number(body.limit || 10)).map((item) => ({
+      ...item, name: item.filename, score: 1, source: "rule", connector: item.role === "style" ? "with style" : "with character",
+    })),
+  };
+}
+
 const FAKE_LORA_SEARCH = [
   { id: "search_verina_1", source: "civitai", name: "Verina | Wuthering Waves", version_name: "Illustrious v1.2", base_model: "Illustrious XL", trained_words: ["verina_ww", "blonde hair", "green eyes"], download_count: 18420, heart_count: 2130, nsfw: false, preview_token: svgImage(41, "Verina", 512, 640) },
   { id: "search_verina_2", source: "huggingface", name: "Verina Resonator Costume", version_name: "v1.0", base_model: "Illustrious XL", trained_words: ["verina costume", "green dress"], download_count: 4210, heart_count: 380, nsfw: false, preview_token: svgImage(42, "Costume", 512, 640) },
@@ -102,7 +154,7 @@ const history = [];
 const favorites = [];
 let historyCursorSeq = 0;
 
-function makeJob(payload) {
+function makeJob(payload, characterSettings = {}, scenario = "success") {
   const id = "job_" + String(seq++);
   const seed = payload.seed != null && payload.seed >= 0 ? payload.seed : Math.floor(Math.random() * 1e9);
   const job = {
@@ -135,10 +187,18 @@ function makeJob(payload) {
       ...item, name: item.name || item.id, strength: item.strength_model ?? item.strength ?? 0.75,
       strength_model: item.strength_model ?? item.strength ?? 0.75, strength_clip: item.strength_clip ?? item.strength_model ?? item.strength ?? 0.75,
     }));
+  const recognition = mockCharacterRecognition(job.prompt, {
+    enabled: characterSettings.enabled !== false,
+    appearance: payload.include_character_appearance ?? characterSettings.appearance_default === true,
+    confirmations: payload.character_confirmations, degraded: scenario === "character-offline",
+  });
+  const additions = [...new Set(recognition.matches.flatMap((item) => [item.tag, item.work_tag, ...item.applied_appearance]).filter(Boolean))];
+  const finalPrompt = [job.prompt, ...additions.filter((tag) => !job.prompt.includes(tag))].join(", ");
   job.meta = {
     loras: actual,
+    character_recognition: recognition,
     auto_lora: { source: payload.loras?.length ? "manual" : actual.length ? "auto_exact" : "none", reason: actual.length ? "" : "no_candidates", loras: actual },
-    prompt_debug: { raw_prompt: job.prompt, final_positive: job.prompt, loras: actual, family: job.family, workflow: job.workflow, seed },
+    prompt_debug: { raw_prompt: job.prompt, final_prompt: finalPrompt, final_positive: finalPrompt, loras: actual, character_recognition: recognition, family: job.family, workflow: job.workflow, seed },
   };
   jobs.set(id, job);
   return job;
@@ -164,7 +224,7 @@ function completeJob(job, scenario) {
     favorite: false,
     trashed: false,
     image: job.image,
-    metadata: { loras: job.meta.loras, auto_lora: job.meta.auto_lora },
+    metadata: { loras: job.meta.loras, auto_lora: job.meta.auto_lora, character_recognition: job.meta.character_recognition },
     // 历史表独立记录写入时刻，真实后端为 ISO 字符串
     created_at: new Date().toISOString(),
   });
@@ -218,6 +278,7 @@ export function installMock({ scenario = "success" } = {}) {
     auth: { mode: "bearer" },
     defaults: { family: "illustrious", workflow: "finish_illustrious_api", steps: 24, cfg: 7, sampler: "euler_ancestral", width: 832, height: 1216 },
     ai_provider: { enabled: sc !== "no-ai", base_url: "http://127.0.0.1:11434/v1", model: "mock-model", tested: sc !== "no-ai" },
+    character_recognition: { enabled: true, base_url: "https://safebooru.donmai.us", appearance_default: false },
     consents: {},
     ui: { reduced_motion: true },
   };
@@ -330,18 +391,49 @@ export function installMock({ scenario = "success" } = {}) {
     if (u.pathname === "/api/v1/comfyui/probe" || u.pathname === "/api/v1/probe") return await wait(600), base.probe();
     if (u.pathname === "/api/v1/catalog") return await wait(150), base.catalog();
     if (u.pathname === "/api/v1/models") return await wait(150), base.models();
+    if (u.pathname === "/api/v1/characters/preview" && method === "POST") {
+      const body = JSON.parse(opts.body || "{}");
+      return await wait(350), json({
+        ...mockLoraPreview(body),
+        character_recognition: mockCharacterRecognition(body.source_prompt || body.prompt, {
+          enabled: mockSettings.character_recognition.enabled,
+          appearance: body.include_character_appearance === true, degraded: sc === "character-offline",
+        }),
+      });
+    }
+    if (u.pathname === "/api/v1/characters" && method === "GET") {
+      const query = String(u.searchParams.get("q") || "").toLowerCase();
+      const items = FAKE_CHARACTERS.filter((item) => !query || [item.tag, item.name, item.work_tag, ...item.zh_names, ...item.other_names]
+        .some((name) => name.toLowerCase().includes(query)));
+      return await wait(220), json({ items: items.slice(0, Number(u.searchParams.get("limit") || 30)), total: items.length, degraded: sc === "character-offline", reason: sc === "character-offline" ? "network_unavailable" : "" });
+    }
+    if (u.pathname === "/api/v1/characters/test" && method === "POST") {
+      return await wait(200), json({ ok: sc !== "character-offline", reason: sc === "character-offline" ? "network_unavailable" : "" });
+    }
+    if (u.pathname === "/api/v1/characters/cache/clear" && method === "POST") {
+      const body = JSON.parse(opts.body || "{}");
+      if (body.confirm !== true) return json({ error: "需要确认清空缓存" }, 422);
+      FAKE_CHARACTERS.forEach((item) => { item.fetched_at = 0; });
+      return json({ ok: true, cleared: FAKE_CHARACTERS.length });
+    }
+    const characterMatch = u.pathname.match(/^\/api\/v1\/characters\/([^/]+)(?:\/(thumbnail))?$/);
+    if (characterMatch) {
+      const item = FAKE_CHARACTERS.find((entry) => entry.tag === decodeURIComponent(characterMatch[1]));
+      if (!item) return json({ error: "角色不存在" }, 404);
+      if (characterMatch[2] && method === "GET") {
+        return new Response(decodeURIComponent(svgImage(23, "Character", 160, 160).split(",").slice(1).join(",")), { headers: { "Content-Type": "image/svg+xml" } });
+      }
+      if (method === "PATCH") {
+        const patch = JSON.parse(opts.body || "{}");
+        if (!Array.isArray(patch.zh_names)) return json({ error: "中文名格式错误" }, 422);
+        item.user_zh_names = [...new Set(patch.zh_names.map(String).map((value) => value.trim()).filter(Boolean))];
+        item.zh_names = [...item.user_zh_names];
+      }
+      return json(item);
+    }
     if (u.pathname === "/api/v1/lora/library/match-preview" && method === "POST") {
       const body = JSON.parse(opts.body || "{}");
-      const prompt = String(body.prompt || "").toLowerCase();
-      const family = body.family || "illustrious";
-      const candidates = FAKE_LORA_LIBRARY.filter((item) => item.family === family && item.state !== "quarantined" && !item.disabled);
-      let matched = candidates.filter((item) => [item.name, item.character, ...item.aliases, ...item.triggers].some((value) => prompt.includes(String(value || "").toLowerCase())));
-      if (!matched.length && prompt) matched = candidates.slice(0, 2);
-      return await wait(450), json({
-        prompt: body.prompt || "",
-        family,
-        matches: matched.slice(0, Number(body.limit || 10)).map((item, index) => ({ ...item, score: Math.max(0.72, 0.96 - index * 0.11), connector: item.role === "style" ? "with style" : "with character" })),
-      });
+      return await wait(450), json(mockLoraPreview(body));
     }
     if (u.pathname === "/api/v1/lora/library" && method === "GET") {
       const family = u.searchParams.get("family") || "illustrious";
@@ -421,7 +513,7 @@ export function installMock({ scenario = "success" } = {}) {
     }
 
     if (u.pathname === "/api/v1/jobs" && method === "POST") {
-      const job = makeJob(JSON.parse(opts.body || "{}"));
+      const job = makeJob(JSON.parse(opts.body || "{}"), mockSettings.character_recognition, sc);
       // 模拟进度推进
       const advance = () => {
         const j = jobs.get(job.id);

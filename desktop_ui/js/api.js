@@ -117,6 +117,13 @@ export const api = {
   loraScanLocal: (options = {}) => request("/lora/library/scan-local", { ...options, method: "POST", body: JSON.stringify({}) }),
   loraProfilesImportJson: (options = {}) => request("/lora/profiles/import-json", { ...options, method: "POST", body: JSON.stringify({}) }),
   loraProfilesExportJson: (options = {}) => request("/lora/profiles/export-json", options),
+  characterPreview: ({ prompt, source_prompt, family, limit = 10, include_character_appearance = false } = {}, options = {}) => request("/characters/preview", {
+    ...options, method: "POST", body: JSON.stringify({ prompt, source_prompt, family, limit, include_character_appearance }),
+  }),
+  characterSearch: ({ q = "", limit = 30 } = {}, options = {}) => request("/characters", { ...options, query: { q, limit } }),
+  characterUpdate: (tag, patch, options = {}) => request(`/characters/${encodeURIComponent(tag)}`, { ...options, method: "PATCH", body: JSON.stringify(patch) }),
+  characterTest: (payload = {}, options = {}) => request("/characters/test", { ...options, method: "POST", body: JSON.stringify(payload) }),
+  characterClearCache: (payload, options = {}) => request("/characters/cache/clear", { ...options, method: "POST", body: JSON.stringify(payload) }),
 
   /* ---- 环境中心（ComfyUI setup，冻结接口，见 docs/desktop_setup_migration.md） ---- */
   setupSummary: (options = {}) => request("/setup/summary", options),

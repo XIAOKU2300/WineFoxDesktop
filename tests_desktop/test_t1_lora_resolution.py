@@ -87,6 +87,13 @@ class T1ResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.engine._cancel_requested = set()
         self.engine._lora_llm_match = None
         self.engine.config = SimpleNamespace(snapshot=lambda: {})
+        self.engine.character_catalog = SimpleNamespace(
+            recognize=AsyncMock(return_value={
+                "matches": [], "candidates": [], "degraded": False, "reason": "",
+            }),
+            get=lambda tag: None,
+            stop=AsyncMock(),
+        )
         self.engine._on_lora_profiles_changed()
         self.library = LoraLibraryService(
             db=self.db,
@@ -357,6 +364,7 @@ class T1ResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_llm_timeout_degrades_and_every_call_is_bounded_by_six_seconds(self):
         self.seed()
+        self.engine.config.snapshot = lambda: {"character_recognition": {"enabled": False}}
         llm = _Llm(error=TimeoutError("test timeout"))
         self.library.llm_service = llm
         original_wait_for = asyncio.wait_for

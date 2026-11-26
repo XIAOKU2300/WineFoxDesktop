@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { store } from "../store.js";
 import { JobLifecycle } from "../job-lifecycle.js";
 import { ensureAdultConsent, hasAdultConsent } from "../adult-consent.js";
+import { characterBadges, characterReplayParams } from "../character-ui.js";
 
 export const QUICKDRAW_COPY = {
   title: "快速出图",
@@ -441,6 +442,7 @@ export class QuickDrawView {
             Number.isFinite(item.strength_model ?? item.strength) ? ` ${Number(item.strength_model ?? item.strength).toFixed(2)}` : "",
           ]))
           : [el("span", { class: "text-xs text-muted" }, recordedLoras ? "本次未使用 LoRA" : "暂无 LoRA 记录")]),
+        characterBadges(meta.character_recognition || meta.prompt_debug?.character_recognition, "qd-character-tags"),
         el("p", { class: "qd-result-prompt" }, result.prompt || ""),
         ...warnings.map((warning) => el("p", { class: "qd-status warn" }, warning)),
       ]),
@@ -512,6 +514,7 @@ export class QuickDrawView {
       seed: record.seed,
       loras: list(values).map((value) => ({ ...value, id: value.name || value.id })),
       ...(values && !values.length ? { auto_lora_confirmations: [] } : {}),
+      ...characterReplayParams(record.meta?.character_recognition || record.meta?.prompt_debug?.character_recognition || record.metadata?.character_recognition),
     });
     this.closePreview?.();
     window.location.hash = "#/generate";

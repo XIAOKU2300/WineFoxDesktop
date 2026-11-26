@@ -110,12 +110,21 @@ async def handle_get_settings(request: web.Request) -> web.Response:
     return _json(mask_settings(settings))
 
 
+def _notify_character_settings_changed(request: web.Request) -> None:
+    engine = _ctx(request).get("engine")
+    callback = getattr(engine, "characters_settings_changed", None)
+    if callable(callback):
+        callback()
+
+
 async def handle_patch_settings(request: web.Request) -> web.Response:
     config = _ctx(request).get("config")
     if config is None:
         raise AppError(503, "not_configured", "配置存储未注入")
     patch = validate_settings_patch(await _json_body(request))
     updated = await config.patch_settings(patch)
+    if {"character_recognition", "ai_provider", "lora_download"} & patch.keys():
+        _notify_character_settings_changed(request)
     return _json(mask_settings(updated))
 
 
@@ -217,6 +226,8 @@ async def handle_put_secret(request: web.Request) -> web.Response:
     if not isinstance(body, dict) or "value" not in body or not isinstance(body["value"], str):
         raise ValidationError('密钥请求体需要 {"value": "..."}')
     await config.put_secret(name, body["value"])
+    if name == "ai_api_key":
+        _notify_character_settings_changed(request)
     return _json({"name": name, "stored": True})
 
 
@@ -230,6 +241,8 @@ async def handle_delete_secret(request: web.Request) -> web.Response:
     deleted = await config.delete_secret(name)
     if not deleted:
         raise AppError(404, "secret_not_found", f"密钥不存在: {name}")
+    if name == "ai_api_key":
+        _notify_character_settings_changed(request)
     return _json({"name": name, "deleted": True})
 
 
@@ -567,6 +580,118 @@ async def handle_lora_library_refine_cancel(request: web.Request) -> web.Respons
 
 # ---------------- uploads ----------------
 
+def _character_engine(request: web.Request):
+    engine = _ctx(request).get("engine")
+    if engine is None:
+        raise AppError(503, "characters_not_configured", "角色库尚未就绪")
+    return engine
+
+
+def _character_tag(value: Any) -> str:
+    if (
+        not isinstance(value, str) or not value or len(value) > 200
+        or any(ch.isspace() or ord(ch) < 32 for ch in value)
+        or any(ch in value for ch in "/\\?#<>")
+        or value in {".", ".."}
+    ):
+        raise ValidationError("角色标签格式无效")
+    return value
+
+
+def _character_options(body: dict) -> None:
+    if "include_character_appearance" in body and not isinstance(body["include_character_appearance"], bool):
+        raise ValidationError("补全角色外貌必须是布尔值")
+    if "character_confirmations" in body:
+        values = body["character_confirmations"]
+        if not isinstance(values, list) or len(values) > 8:
+            raise ValidationError("一次最多选择 8 个角色")
+        body["character_confirmations"] = list(dict.fromkeys(_character_tag(value) for value in values))
+
+
+async def handle_characters_preview(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise ValidationError("识别预览请求体必须是 JSON 对象")
+    prompt = body.get("prompt")
+    family = body.get("family", "illustrious")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt.strip()) > 2000:
+        raise ValidationError("提示词长度必须为 1-2000 个字符")
+    if not isinstance(family, str) or family.strip().lower() not in {"anima", "illustrious"}:
+        raise ValidationError("模型族必须是 anima 或 illustrious")
+    options = {}
+    if "source_prompt" in body:
+        raw = body["source_prompt"]
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 4000:
+            raise ValidationError("原始提示词长度必须为 1-4000 个字符")
+        if re.sub(r"\s+", " ", prompt.strip()) != re.sub(r"\s+", " ", raw.strip())[:2000].strip():
+            raise ValidationError("匹配提示词必须与原始提示词一致")
+        options["source_prompt"] = raw
+    _character_options(body)
+    if "include_character_appearance" in body:
+        options["include_character_appearance"] = body["include_character_appearance"]
+    limit = body.get("limit", 8)
+    if type(limit) is not int:
+        raise ValidationError("limit 必须是整数")
+    return _json(await _character_engine(request).characters_preview(
+        prompt.strip(), family=family.strip().lower(), limit=max(1, min(limit, 20)), **options,
+    ))
+
+
+async def handle_characters_search(request: web.Request) -> web.Response:
+    query = request.query.get("q", "").strip()
+    if len(query) > 100:
+        raise ValidationError("角色搜索不能超过 100 个字符")
+    try:
+        limit = int(request.query.get("limit", "20"))
+    except (TypeError, ValueError):
+        raise ValidationError("limit 必须是整数") from None
+    return _json(await _character_engine(request).characters_search(query, limit=max(1, min(limit, 50))))
+
+
+async def handle_characters_update(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    names = body.get("zh_names") if isinstance(body, dict) else None
+    if (
+        not isinstance(names, list) or len(names) > 16
+        or any(not isinstance(name, str) or not name.strip() or len(name) > 100
+               or any(ord(ch) < 32 for ch in name) for name in names)
+    ):
+        raise ValidationError("中文别名需要最多 16 个名称，每个不超过 100 字")
+    return _json(_character_engine(request).characters_update(
+        _character_tag(request.match_info["tag"]), list(dict.fromkeys(name.strip() for name in names)),
+    ))
+
+
+async def handle_character_thumbnail(request: web.Request) -> web.Response:
+    image = await _character_engine(request).character_thumbnail(_character_tag(request.match_info["tag"]))
+    if image is None:
+        raise AppError(404, "character_thumbnail_missing", "角色缩略图暂不可用")
+    content_type, data = image
+    return web.Response(body=data, content_type=content_type, headers={"Cache-Control": "private, max-age=3600"})
+
+
+async def handle_characters_test(request: web.Request) -> web.Response:
+    from desktop_runtime.character_catalog import validate_base_url
+
+    body = await _json_body(request, required=False)
+    if body is not None and not isinstance(body, dict):
+        raise ValidationError("测试连接请求体必须是 JSON 对象")
+    base_url = (body or {}).get("base_url")
+    if base_url is not None:
+        try:
+            base_url = validate_base_url(base_url)
+        except (TypeError, ValueError):
+            raise ValidationError("角色数据源必须是受支持的官方 HTTPS 地址") from None
+    return _json(await _character_engine(request).characters_test(base_url=base_url))
+
+
+async def handle_characters_clear_cache(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    if not isinstance(body, dict) or body.get("confirm") is not True:
+        raise ValidationError("请确认清空角色缓存；手动添加的中文名会保留")
+    return _json(_character_engine(request).characters_clear_cache())
+
+
 async def handle_upload(request: web.Request) -> web.Response:
     uploads = _ctx(request).get("uploads")
     if uploads is None:
@@ -615,6 +740,7 @@ def _validate_job_payload(body: Any) -> dict:
     if not isinstance(body, dict):
         raise ValidationError("任务请求体需要 JSON 对象")
     body = dict(body)
+    _character_options(body)
     mode = body.get("mode", "txt2img")
     if not isinstance(mode, str) or mode not in {"txt2img", "img2img"}:
         raise ValidationError("mode 必须是 txt2img 或 img2img")
@@ -990,6 +1116,12 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post("/api/v1/lora/library/scan-local", handle_lora_library_scan_local)
     app.router.add_post("/api/v1/lora/profiles/import-json", handle_lora_profiles_import_json)
     app.router.add_get("/api/v1/lora/profiles/export-json", handle_lora_profiles_export_json)
+    app.router.add_post("/api/v1/characters/preview", handle_characters_preview)
+    app.router.add_get("/api/v1/characters", handle_characters_search)
+    app.router.add_post("/api/v1/characters/test", handle_characters_test)
+    app.router.add_post("/api/v1/characters/cache/clear", handle_characters_clear_cache)
+    app.router.add_patch("/api/v1/characters/{tag}", handle_characters_update)
+    app.router.add_get("/api/v1/characters/{tag}/thumbnail", handle_character_thumbnail)
     app.router.add_post("/api/v1/uploads", handle_upload)
     app.router.add_get("/api/v1/uploads/{id}", handle_get_upload)
     app.router.add_post("/api/v1/jobs", handle_submit_job)

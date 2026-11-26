@@ -4,6 +4,7 @@
 import { el, $, $$, ic, esc, fmtRelative, sanitizeName, sanitizeResourceName, debouncedSearchInput, toast, isDegenerate, saveImageDialog } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
+import { characterBadges, characterReplayParams } from "../character-ui.js";
 
 const PAGE_SIZE = 24;
 
@@ -356,6 +357,7 @@ export class HistoryView {
             ...loras.map((item) => el("span", { class: "pm-val" },
               `${sanitizeResourceName(item.name || item.id)} · 模型 ${Number(item.strength_model ?? item.strength ?? .75).toFixed(2)} / CLIP ${Number(item.strength_clip ?? item.strength_model ?? item.strength ?? .75).toFixed(2)}`)),
           ]) : null,
+          characterBadges(metadata.character_recognition, "pv-character-tags"),
           el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "创建时间"), el("span", { class: "pm-val" }, esc(fmtRelative(it.created_at)))]),
           el("button", { class: "btn btn-sm", type: "button", id: "pv-reuse" }, [ic("refresh"), "用这些参数"]),
           it.image?.url ? el("div", { class: "row gap-2" }, [
@@ -385,6 +387,7 @@ export class HistoryView {
         family: it.family, workflow: it.workflow, width: it.width, height: it.height,
         loras: loras.map((item) => ({ ...item, id: item.name || item.id })),
         ...(recordedLoras && !loras.length ? { auto_lora_confirmations: [] } : {}),
+        ...characterReplayParams(metadata.character_recognition),
       });
       close();
       window.location.hash = "#/generate";

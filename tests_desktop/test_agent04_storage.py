@@ -92,7 +92,7 @@ class TestDatabaseInit(StorageBase):
         self.assertEqual(
             applied1,
             ["0001_initial", "0002_history_favorite_indexes",
-             "0003_lora_library", "0004_lora_profile_revision"],
+             "0003_lora_library", "0004_lora_profile_revision", "0005_characters"],
         )
         # 重复初始化
         applied2 = self.db.initialize()
@@ -720,7 +720,7 @@ class TestMigrations(StorageBase):
         self.assertEqual(
             applied,
             ["0001_initial", "0002_history_favorite_indexes",
-             "0003_lora_library", "0004_lora_profile_revision"],
+             "0003_lora_library", "0004_lora_profile_revision", "0005_characters"],
         )
         good.close()
 
@@ -750,7 +750,7 @@ class TestMigrations(StorageBase):
         self.assertEqual(
             applied,
             ["0001_initial", "0002_history_favorite_indexes",
-             "0003_lora_library", "0004_lora_profile_revision"],
+             "0003_lora_library", "0004_lora_profile_revision", "0005_characters"],
         )
         db3.close()
 

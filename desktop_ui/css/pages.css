@@ -804,6 +804,47 @@ html[data-motion="reduce"] .quickdraw-view .qd-progress i { transition: none; }
   .model-row .m-warn { width: 100%; max-width: none; }
 }
 
+/* ================= 角色识别与角色库 ================= */
+.character-preview { display: grid; gap: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--hairline); min-width: 0; }
+.character-preview[hidden], .character-result-tags[hidden] { display: none; }
+.character-preview-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-sm); }
+.character-appearance { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-xs); cursor: pointer; }
+.character-appearance input { width: 14px; height: 14px; flex: none; accent-color: var(--primary); }
+.character-thumb { width: 64px; height: 64px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 4px; background: var(--surface-2); color: var(--faint); }
+.character-thumb img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.character-thumb > svg { width: 24px; height: 24px; }
+.character-match-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 24px; align-items: start; gap: var(--sp-2); padding: var(--sp-2) 0; border-top: 1px solid var(--hairline); }
+.character-match-row .character-thumb { width: 36px; height: 44px; }
+.character-match-row > .icon-btn { width: 24px; height: 24px; }
+.character-match-copy, .character-library-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.character-match-copy b { font-size: var(--fs-sm); font-weight: 600; }
+.character-tag-text { display: block; font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.character-candidate { min-width: 0; display: grid; gap: 5px; font-size: var(--fs-xs); color: var(--muted); }
+.character-candidate .select { min-width: 0; width: 100%; font-size: var(--fs-sm); }
+.character-result-tags { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.character-result-tags .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.character-result-tags .badge svg { width: 13px; height: 13px; flex: none; }
+.character-library { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.character-search { display: flex; align-items: center; gap: var(--sp-2); }
+.character-search .input { flex: 1; min-width: 0; }
+.character-search .btn { flex: none; min-width: 82px; }
+.character-library-list { min-width: 0; }
+.character-library-item { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); padding: var(--sp-4) 0; border-bottom: 1px solid var(--hairline); }
+.character-library-copy h3 { font-size: var(--fs-lg); font-weight: 600; line-height: 1.4; }
+.character-library-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.character-name-editor { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.character-name-editor .input { flex: 1 1 180px; min-width: 0; }
+.character-name-error { flex-basis: 100%; }
+@media (max-width: 1000px) {
+  .character-library-item { grid-template-columns: 64px minmax(0, 1fr); align-items: start; }
+  .character-library-actions { grid-column: 2; }
+}
+@media (max-width: 620px) {
+  .character-library-item { grid-template-columns: 48px minmax(0, 1fr); }
+  .character-library-item .character-thumb { width: 48px; height: 60px; }
+  .character-library-actions { grid-column: 1 / -1; }
+}
+
 /* ================= LoRA 工作台 ================= */
 .lora-view-head { padding-bottom: 2px; }
 .lora-workspace-tabs {

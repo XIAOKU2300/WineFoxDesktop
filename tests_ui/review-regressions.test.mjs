@@ -183,8 +183,8 @@ test("submitting cancels automatic LoRA preview and clears its busy indicator", 
   assert.equal(view.state.autoLoraBusy, false); assert.equal(env.timers.size, 0);
 });
 
-test("manual LoRA selection skips irrelevant automatic matching requests", async () => {
-  const env = await workspace(); const { GenerateView } = await env.view("generate");
+test("manual LoRA selection skips automatic matching when character recognition is disabled", async () => {
+  const env = await workspace({ character_recognition: { enabled: false } }); const { GenerateView } = await env.view("generate");
   const view = new GenerateView(); view.root = new Element(); view.refreshAutoLoraPanel = () => {};
   view.state.params.prompt = "beach"; view.state.loras.set("selected", { strength: .8 });
   view.scheduleAutoLoraPreview();
@@ -195,7 +195,7 @@ test("preview cancellation aborts the in-flight request and ignores its late res
   const env = await workspace(); const { GenerateView } = await env.view("generate");
   const view = new GenerateView(); view.root = new Element(); view.refreshAutoLoraPanel = () => {};
   view.state.params.prompt = "beach"; const response = deferred(); let signal;
-  env.api.loraMatchPreview = (_, options) => { signal = options.signal; return response.promise; };
+  env.api.characterPreview = (_, options) => { signal = options.signal; return response.promise; };
   view.scheduleAutoLoraPreview(); const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id);
   const pending = callback(); assert.equal(signal.aborted, false);
   view.cancelAutoLoraPreview(); assert.equal(signal.aborted, true);
@@ -208,7 +208,7 @@ test("T1 submit waits for the visible LoRA preview before confirming it", async 
   const view = new GenerateView(); view.root = new Element(); view.render = () => {};
   view.refreshAutoLoraPanel = () => {}; view.poller.watch = () => {};
   view.state.params.prompt = "初音未来"; const response = deferred(); let submitted;
-  env.api.loraMatchPreview = () => response.promise;
+  env.api.characterPreview = () => response.promise;
   env.api.submitJob = async (payload) => { submitted = payload; return { id: "job", status: "queued" }; };
   view.scheduleAutoLoraPreview();
   const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id); callback();
@@ -226,7 +226,7 @@ test("T1 timed-out LoRA preview submits without confirmation and rejects the lat
   const view = new GenerateView(); view.root = new Element(); view.render = () => {};
   view.refreshAutoLoraPanel = () => {}; view.poller.watch = () => {};
   view.state.params.prompt = "初音未来"; const response = deferred(); let submitted;
-  env.api.loraMatchPreview = () => response.promise;
+  env.api.characterPreview = () => response.promise;
   env.api.submitJob = async (payload) => { submitted = payload; return { id: "job", status: "queued" }; };
   view.scheduleAutoLoraPreview();
   const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id); callback();
@@ -247,7 +247,7 @@ test("T1 edits during a preview wait cannot submit stale confirmations", async (
   const view = new GenerateView(); view.root = new Element(); view.render = () => {};
   view.refreshAutoLoraPanel = () => {}; view.poller.watch = () => {};
   view.state.params.prompt = "初音未来"; const response = deferred(); let calls = 0;
-  env.api.loraMatchPreview = () => response.promise;
+  env.api.characterPreview = () => response.promise;
   env.api.submitJob = async () => { calls++; return { id: "job", status: "queued" }; };
   view.scheduleAutoLoraPreview();
   const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id); callback();
@@ -329,7 +329,7 @@ test("T1 a completed preview remains confirmed on repeated generation", async ()
   const view = new GenerateView(); view.root = new Element(); view.render = () => {};
   view.refreshAutoLoraPanel = () => {}; view.poller.watch = () => {}; view.state.params.prompt = "miku";
   const payloads = [];
-  env.api.loraMatchPreview = async () => ({ matches: [{ name: "miku.safetensors", source: "llm" }] });
+  env.api.characterPreview = async () => ({ matches: [{ name: "miku.safetensors", source: "llm" }] });
   env.api.submitJob = async (payload) => { payloads.push(payload); return { id: "job", status: "queued" }; };
   view.scheduleAutoLoraPreview();
   const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id); await callback();
@@ -366,7 +366,7 @@ test("T1 preview requests respect the shared 2000-character matching limit", asy
   const view = new GenerateView(); view.root = new Element(); view.refreshAutoLoraPanel = () => {};
   view.state.params.prompt = "a".repeat(600) + " 初音未来 " + "b".repeat(1800);
   let prompt;
-  env.api.loraMatchPreview = async (payload) => { prompt = payload.prompt; return { matches: [] }; };
+  env.api.characterPreview = async (payload) => { prompt = payload.prompt; return { matches: [] }; };
   view.scheduleAutoLoraPreview();
   const [id, callback] = [...env.timers.entries()][0]; env.timers.delete(id); await callback();
   assert.equal(prompt.length, 2000); assert.match(prompt, /初音未来/);

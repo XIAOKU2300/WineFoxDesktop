@@ -6,6 +6,16 @@ import { el, $, $$, ic, esc, toast, loadingState, updateBridge, fmtBytesSize, fm
 import { api } from "../api.js";
 import { store } from "../store.js";
 
+const CHARACTER_SOURCE_ERROR = "角色数据源仅支持 https://safebooru.donmai.us 或 https://danbooru.donmai.us";
+function characterSourceUrl(value) {
+  try {
+    const parsed = new URL(String(value || "").trim());
+    if (parsed.protocol !== "https:" || !["safebooru.donmai.us", "danbooru.donmai.us"].includes(parsed.hostname) ||
+        parsed.username || parsed.password || parsed.port || parsed.pathname !== "/" || parsed.search || parsed.hash) return "";
+    return parsed.origin;
+  } catch { return ""; }
+}
+
 export class SettingsView {
   constructor() {
     this.section = "comfyui";
@@ -62,7 +72,7 @@ export class SettingsView {
       ]),
       el("div", { class: "settings-layout" }, [
         el("nav", { class: "settings-nav", "aria-label": "设置分类" }, [
-          ["comfyui", "ComfyUI 连接"], ["tls", "TLS"], ["auth", "认证与密钥"], ["ai_provider", "AI 提供商"], ["lora", "LoRA"], ["defaults", "默认参数"], ["ui", "界面"], ["about", "关于与更新"],
+          ["comfyui", "ComfyUI 连接"], ["tls", "TLS"], ["auth", "认证与密钥"], ["ai_provider", "AI 提供商"], ["character_recognition", "角色识别"], ["lora", "LoRA"], ["defaults", "默认参数"], ["ui", "界面"], ["about", "关于与更新"],
         ].map(([id, label]) => {
           const b = el("button", { type: "button", "aria-current": this.section === id ? "true" : "false", dataset: { sec: id } }, esc(label));
           b.addEventListener("click", () => this.activateSection(id));
@@ -865,6 +875,113 @@ export class SettingsView {
     });
   }
 
+  sec_character_recognition() {
+    const settings = this.settings?.character_recognition || {};
+    return [el("div", { class: "section-card" }, [
+      el("div", { class: "sec-head" }, [el("h3", {}, "角色识别")]),
+      el("div", { class: "sec-body stack-3" }, [
+        el("label", { class: "row gap-2" }, [
+          el("input", { id: "s-character-enabled", type: "checkbox", checked: settings.enabled !== false }),
+          el("span", {}, "启用角色识别"),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { for: "s-character-base-url" }, "角色数据源"),
+          this.input("s-character-base-url", settings.base_url || "https://safebooru.donmai.us", { type: "url", autocomplete: "off", spellcheck: "false" }),
+        ]),
+        el("label", { class: "row gap-2" }, [
+          el("input", { id: "s-character-appearance", type: "checkbox", checked: settings.appearance_default === true }),
+          el("span", {}, "默认补全角色外貌"),
+        ]),
+        el("div", { class: "row wrap gap-2" }, [
+          el("button", { id: "s-character-test", class: "btn btn-sm", type: "button", onclick: () => this.testCharacterConnection() }, [ic("link"), "测试连接"]),
+          el("button", { id: "s-character-clear", class: "btn btn-sm", type: "button", onclick: () => this.confirmClearCharacterCache() }, [ic("trash"), "清空缓存"]),
+        ]),
+        el("p", { id: "s-character-status", class: "text-sm text-muted", role: "status" }),
+      ]),
+    ])];
+  }
+
+  async testCharacterConnection() {
+    if (this.characterTesting) return;
+    const status = $("#s-character-status", this.root);
+    const base_url = characterSourceUrl($("#s-character-base-url", this.root)?.value);
+    if (!base_url) {
+      if (status) status.textContent = CHARACTER_SOURCE_ERROR;
+      toast(CHARACTER_SOURCE_ERROR, "warn");
+      return;
+    }
+    this.characterTesting = true;
+    const button = $("#s-character-test", this.root);
+    if (button) disabledButton(button, true, "检测中…");
+    if (status) status.textContent = "正在连接角色数据源";
+    try {
+      const result = await withDeadline((signal) => api.characterTest({ base_url }, { signal }), 12000, "连接检测超时");
+      if (status) status.textContent = result?.ok ? "角色数据源连接正常" : "角色数据源不可用，仍可使用本地记录";
+    } catch {
+      if (status) status.textContent = "角色数据源不可用，仍可使用本地记录";
+    } finally {
+      this.characterTesting = false;
+      if (button) disabledButton(button, false, "测试连接");
+    }
+  }
+
+  confirmClearCharacterCache() {
+    if (this.characterCacheDialog) return this.characterCacheDialog;
+    this.characterCacheDialog = new Promise((resolve) => {
+      const previousFocus = document.activeElement;
+      const overlay = el("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "character-cache-title" });
+      const cancel = el("button", { id: "character-cache-cancel", class: "btn", type: "button" }, "取消");
+      const confirm = el("button", { id: "character-cache-confirm", class: "btn btn-danger", type: "button" }, "清空缓存");
+      const status = el("p", { class: "text-sm text-danger", role: "alert" });
+      overlay.append(el("div", { class: "modal" }, [
+        el("div", { class: "modal-head" }, [el("h3", { id: "character-cache-title" }, "清空角色缓存？")]),
+        el("div", { class: "modal-body" }, [
+          el("p", {}, "在线角色资料和缩略图将重新获取。手动填写的中文名会保留。"),
+          status,
+        ]),
+        el("div", { class: "modal-foot" }, [cancel, confirm]),
+      ]));
+      let busy = false;
+      const close = (result) => {
+        if (busy) return;
+        overlay.remove();
+        document.removeEventListener("keydown", onKey);
+        previousFocus?.focus();
+        resolve(result);
+      };
+      const onKey = (event) => {
+        if (event.key === "Escape") { event.preventDefault(); close(false); }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          if (document.activeElement === cancel) confirm.focus();
+          else cancel.focus();
+        }
+      };
+      cancel.addEventListener("click", () => close(false));
+      confirm.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        cancel.disabled = confirm.disabled = true;
+        try {
+          await api.characterClearCache({ confirm: true });
+          store.set("charactersDirty", true);
+          busy = false;
+          close(true);
+          toast("角色缓存已清空，手动中文名已保留");
+        } catch {
+          busy = false;
+          status.textContent = "缓存未清空，请检查连接后重试";
+          cancel.disabled = confirm.disabled = false;
+        }
+      });
+      overlay.addEventListener("click", (event) => { if (event.target === overlay) close(false); });
+      document.addEventListener("keydown", onKey);
+      document.body.append(overlay);
+      cancel.focus();
+    }).finally(() => { this.characterCacheDialog = null; });
+    return this.characterCacheDialog;
+  }
+
   async saveSection(section, button) {
     if (this.saving) return;
     const body = $("#s-body", this.root);
@@ -936,6 +1053,18 @@ export class SettingsView {
         prompt_injection: val("s-prompt-injection")?.trim() || "",
         prompt_injection_enabled: checked("s-prompt-injection-on"),
       };
+    } else if (section === "character_recognition") {
+      const baseUrl = characterSourceUrl(val("s-character-base-url"));
+      if (!baseUrl) {
+        const status = $("#s-character-status", this.root);
+        if (status) status.textContent = CHARACTER_SOURCE_ERROR;
+        toast(CHARACTER_SOURCE_ERROR, "warn");
+        return;
+      }
+      patch.character_recognition = {
+        enabled: checked("s-character-enabled"), base_url: baseUrl,
+        appearance_default: checked("s-character-appearance"),
+      };
     } else if (section === "defaults") {
       patch.defaults = {
         family: val("sd-family"),
@@ -967,6 +1096,7 @@ export class SettingsView {
       const updated = await withDeadline((signal) => api.saveSettings(patch, { signal }), 8000, "保存设置超时，已取消本次请求");
       this.settings = updated || { ...this.settings, ...patch };
       store.set("settings", this.settings);
+      if (section === "character_recognition") store.set("charactersDirty", true);
       // Keep the currently visible controls untouched. Dropping only this
       // cached reference makes the normalized server values appear the next
       // time the section is opened without discarding drafts in other tabs.

@@ -42,6 +42,22 @@ pytest_plugins = []
 pytestmark = pytest.mark.fakecomfy
 
 
+@pytest.fixture(autouse=True)
+def offline_character_transport(monkeypatch):
+    import importlib
+    import importlib.util
+
+    name = "desktop_runtime.character_catalog"
+    if importlib.util.find_spec(name) is None:
+        return
+    catalog = importlib.import_module(name)
+
+    async def offline(*args, **kwargs):
+        raise OSError("character transport is offline in tests")
+
+    monkeypatch.setattr(catalog, "_http_request", offline)
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",

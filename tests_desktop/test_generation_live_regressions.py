@@ -68,6 +68,9 @@ class GenerationSafetyTests(unittest.IsolatedAsyncioTestCase):
         engine.db=Database(':memory:'); engine.db.initialize()
         try:
             engine._cancel_requested=set()
+            engine.config = SimpleNamespace(snapshot=lambda: {
+                "character_recognition": {"enabled": False},
+            })
             prepared = PromptResult(
                 raw_prompt='在沙滩上跳舞', cleaned_prompt='在沙滩上跳舞',
                 final_prompt='在沙滩上跳舞', negative_prompt='', seed=None,

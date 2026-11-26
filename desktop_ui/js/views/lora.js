@@ -5,6 +5,7 @@ import { el, $, $$, ic, esc, toast, loadingState, copyText } from "../utils.js";
 import { api, loraPreviewUrl } from "../api.js";
 import { store } from "../store.js";
 import { ensureAdultConsent as ensureR18Consent } from "../adult-consent.js";
+import { CharacterLibrary } from "../character-library.js";
 
 function formatLoraDownloadError(error) {
   const message = String(error?.message || error || "LoRA 下载失败").trim();
@@ -17,6 +18,7 @@ function formatLoraDownloadError(error) {
 export class LoraLibraryView {
   constructor() {
     this.tab = "installed";
+    this.characterLibrary = new CharacterLibrary();
     this.family = store.get("settings")?.defaults?.family || "illustrious";
     this.items = [];
     this.loaded = false;
@@ -75,6 +77,7 @@ export class LoraLibraryView {
       ]),
       el("div", { class: "lora-workspace-tabs", role: "tablist", "aria-label": "LoRA 工作区" }, [
         this.workspaceTab("installed", "model", "已安装"),
+        this.workspaceTab("characters", "image", "角色库"),
         this.workspaceTab("discover", "search", "发现"),
         this.workspaceTab("match", "wand", "匹配测试"),
       ]),
@@ -99,7 +102,8 @@ export class LoraLibraryView {
   }
 
   setTab(tab) {
-    if (!["installed", "discover", "match"].includes(tab) || tab === this.tab) return;
+    if (!["installed", "characters", "discover", "match"].includes(tab) || tab === this.tab) return;
+    if (this.tab === "characters") this.characterLibrary.deactivate();
     this.tab = tab;
     this.renderTabs();
     this.renderWorkspace();
@@ -117,7 +121,8 @@ export class LoraLibraryView {
   renderWorkspace() {
     const body = $("#lora-workspace", this.root);
     if (!body) return;
-    if (this.tab === "discover") body.replaceChildren(this.discoverPanel());
+    if (this.tab === "characters") this.characterLibrary.mount(body);
+    else if (this.tab === "discover") body.replaceChildren(this.discoverPanel());
     else if (this.tab === "match") body.replaceChildren(this.matchPreviewPanel());
     else body.replaceChildren(this.libraryPanel());
   }
@@ -1512,6 +1517,7 @@ export class LoraLibraryView {
   }
 
   dispose() {
+    this.characterLibrary.deactivate();
     this.disposed = true;
     this.refineGeneration += 1;
     clearTimeout(this.refineTimer);
@@ -1520,6 +1526,14 @@ export class LoraLibraryView {
     this.searchController = null;
     for (const timer of this.downloadPolls.values()) clearTimeout(timer);
     this.downloadPolls.clear();
+  }
+
+  activate() {
+    if (this.tab === "characters") this.renderWorkspace();
+  }
+
+  deactivate() {
+    this.characterLibrary.deactivate();
   }
 }
 
