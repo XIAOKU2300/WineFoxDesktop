@@ -13,11 +13,12 @@
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 from .lora_binding import lora_is_excluded, lora_path_key, text_list
 
 # ---------------------------------------------------------------------------
@@ -30,8 +31,8 @@ SUPPORTED_MODEL_FAMILIES = (MODEL_FAMILY_ANIMA, MODEL_FAMILY_ILLUSTRIOUS)
 
 #: 每个模型族的默认强度（model, clip）与强度上限（model, clip）
 DEFAULT_STRENGTHS: dict[str, tuple[float, float]] = {
-    MODEL_FAMILY_ANIMA: (0.85, 0.85),
-    MODEL_FAMILY_ILLUSTRIOUS: (0.75, 0.70),
+    MODEL_FAMILY_ANIMA: (0.75, 0.75),
+    MODEL_FAMILY_ILLUSTRIOUS: (0.75, 0.75),
 }
 #: Illustrious 画风预设对角色 LoRA 的强度钳制（来自 main.py 的 lora_strength_cap）
 DEFAULT_STRENGTH_CAPS: dict[str, dict[str, Optional[float]]] = {
@@ -39,6 +40,18 @@ DEFAULT_STRENGTH_CAPS: dict[str, dict[str, Optional[float]]] = {
     MODEL_FAMILY_ANIMA: {"model": 0.95, "clip": 0.95},
     MODEL_FAMILY_ILLUSTRIOUS: {"model": 0.82, "clip": 0.72},
 }
+
+
+def valid_lora_strength(value: Any) -> Optional[float]:
+    """A positive finite user/profile value, with the public upper bound."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and 0 < number <= 1.5 else None
+
 
 # ---------------------------------------------------------------------------
 # 名称规范化（与 main.py _cached_normalize_* 保持一致，纯函数、确定性）
@@ -190,11 +203,7 @@ class LoraProfile:
         trigger_words.extend(text_list(raw_trigger))
 
         def _float_opt(name: str) -> Optional[float]:
-            try:
-                value = data.get(name)
-                return float(value) if value is not None and str(value).strip() != "" else None
-            except Exception:
-                return None
+            return valid_lora_strength(data.get(name))
 
         return cls(
             key=str(key or "").strip(),
@@ -1066,20 +1075,35 @@ class LoraService:
         self,
         selection: LoraSelection,
         family: Optional[str] = None,
+        *,
+        user_strengths: Mapping[str, Any] | None = None,
+        warnings: list[str] | None = None,
     ) -> LoraSelection:
-        """应用档案强度 → 默认强度 → 模型族上限钳制。"""
+        """User values precede profile/default values; family safety caps remain."""
         family = str(family or selection.family or "").strip().lower() or self.default_family
-        model_default, clip_default = self.default_strengths.get(family, (0.75, 0.70))
+        model_default, clip_default = self.default_strengths.get(family, (0.75, 0.75))
         profile = self._profiles.get(family, {}).get(selection.key)
-        model = profile.strength_model if profile and profile.strength_model is not None else model_default
-        clip = profile.strength_clip if profile and profile.strength_clip is not None else clip_default
+        model = (valid_lora_strength(profile.strength_model) if profile else None) or valid_lora_strength(model_default) or .75
+        clip = (valid_lora_strength(profile.strength_clip) if profile else None) or valid_lora_strength(clip_default) or .75
+        requested = user_strengths if isinstance(user_strengths, Mapping) else {}
+        user_model = valid_lora_strength(requested.get("strength_model", requested.get("strength")))
+        user_clip = valid_lora_strength(requested.get("strength_clip")) if "strength_clip" in requested else user_model
+        model = user_model if user_model is not None else model
+        clip = user_clip if user_clip is not None else clip
+        original_model, original_clip = model, clip
         caps = self.strength_caps.get(family, {})
-        cap_model = caps.get("model")
-        cap_clip = caps.get("clip")
+        cap_model = valid_lora_strength(caps.get("model"))
+        cap_clip = valid_lora_strength(caps.get("clip"))
         if cap_model is not None:
-            model = min(model, float(cap_model))
+            model = min(model, cap_model)
         if cap_clip is not None:
-            clip = min(clip, float(cap_clip))
+            clip = min(clip, cap_clip)
+        if warnings is not None:
+            for label, before, after in (("模型强度", original_model, model), ("CLIP 强度", original_clip, clip)):
+                if before > after:
+                    warning = f"当前模型族的 LoRA {label}已从 {before:g} 降到 {after:g}，以保持画面稳定"
+                    if warning not in warnings:
+                        warnings.append(warning)
         selection.strength_model = round(float(model), 4)
         selection.strength_clip = round(float(clip), 4)
         return selection

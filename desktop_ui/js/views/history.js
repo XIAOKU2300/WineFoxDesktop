@@ -1,7 +1,7 @@
 /* WineFox Desktop — 历史页
  * cursor 分页 + 搜索 + 预览 + 收藏 + 回收站（软删除）。
  */
-import { el, $, $$, ic, esc, fmtRelative, sanitizeName, debouncedSearchInput, toast, isDegenerate, saveImageDialog } from "../utils.js";
+import { el, $, $$, ic, esc, fmtRelative, sanitizeName, sanitizeResourceName, debouncedSearchInput, toast, isDegenerate, saveImageDialog } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
 
@@ -330,6 +330,9 @@ export class HistoryView {
   }
 
   preview(it) {
+    const metadata = it.metadata || {};
+    const loras = metadata.loras || metadata.auto_lora?.loras || [];
+    const recordedLoras = Array.isArray(metadata.loras) || Array.isArray(metadata.auto_lora?.loras);
     const overlay = el("div", { class: "overlay preview-overlay", role: "dialog", "aria-modal": "true", "aria-label": "记录预览" });
     const modal = el("div", { class: "modal" }, [
       el("div", { class: "modal-head" }, [
@@ -348,7 +351,13 @@ export class HistoryView {
             el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "步数 / CFG"), el("span", { class: "pm-val mono" }, esc(`${it.steps ?? "—"} / ${it.cfg ?? "—"}`))]),
           ]),
           el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "模型族 / 工作流"), el("span", { class: "pm-val" }, esc(`${it.family || "—"} / ${sanitizeName(it.workflow) || "—"}`))]),
+          loras.length ? el("div", { class: "pm-block" }, [
+            el("span", { class: "pm-label" }, "实际 LoRA 强度"),
+            ...loras.map((item) => el("span", { class: "pm-val" },
+              `${sanitizeResourceName(item.name || item.id)} · 模型 ${Number(item.strength_model ?? item.strength ?? .75).toFixed(2)} / CLIP ${Number(item.strength_clip ?? item.strength_model ?? item.strength ?? .75).toFixed(2)}`)),
+          ]) : null,
           el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "创建时间"), el("span", { class: "pm-val" }, esc(fmtRelative(it.created_at)))]),
+          el("button", { class: "btn btn-sm", type: "button", id: "pv-reuse" }, [ic("refresh"), "用这些参数"]),
           it.image?.url ? el("div", { class: "row gap-2" }, [
             el("button", { class: "btn btn-primary btn-sm", type: "button", id: "pv-save" }, [ic("download"), esc("保存")]),
             el("button", { class: "btn btn-sm", type: "button", id: "pv-fav" }, [ic(it.favorite ? "favFill" : "fav"), esc(it.favorite ? "取消收藏" : "收藏")]),
@@ -370,6 +379,17 @@ export class HistoryView {
     modal.querySelector(".modal-head .icon-btn").addEventListener("click", close);
     document.addEventListener("keydown", onKey);
     modal.querySelector(".modal-head .icon-btn").focus();
+    $("#pv-reuse", modal)?.addEventListener("click", () => {
+      store.set("generationReplay", {
+        prompt: it.prompt || "", negative_prompt: it.negative_prompt || "",
+        family: it.family, workflow: it.workflow, width: it.width, height: it.height,
+        loras: loras.map((item) => ({ ...item, id: item.name || item.id })),
+        ...(recordedLoras && !loras.length ? { auto_lora_confirmations: [] } : {}),
+      });
+      close();
+      window.location.hash = "#/generate";
+      toast("已回填历史提示词与 LoRA 强度", "info");
+    });
     $("#pv-save", modal)?.addEventListener("click", async () => {
       try {
         const res = await saveImageDialog(it.image?.url || "", `winefox_${it.id}.png`);

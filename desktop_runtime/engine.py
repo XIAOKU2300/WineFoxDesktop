@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -15,6 +16,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -34,7 +36,7 @@ from winefox_core.storage import (
 )
 from winefox_core.storage_models import json_dumps, json_loads, utcnow_iso, validate_public_json
 from winefox_core.prompt_service import PromptService
-from winefox_core.lora_service import LoraService, LoraSelection, normalize_lora_key
+from winefox_core.lora_service import LoraService, LoraSelection, normalize_lora_key, valid_lora_strength
 from winefox_core.lora_binding import LoraNameIndex, lora_is_excluded, lora_path_key
 from winefox_core.lora_prompt import filter_reference_tags
 from winefox_core.workflow_service import WorkflowEntry, WorkflowService
@@ -51,6 +53,7 @@ from .lora_profiles import (
     AutoLoraResolution,
     LoadedLoraProfiles,
     apply_multi_lora_strength_caps,
+    filter_translated_lora_identities,
     import_lora_profiles_into_db,
     lora_metadata_cache_key,
     merge_prompt_tags,
@@ -63,6 +66,24 @@ from .workflow_builder import prepare_workflow, workflow_prompt_texts, workflow_
 logger = logging.getLogger("winefox.runtime.engine")
 
 TERMINAL_STATES = {"completed", "failed", "cancelled", "detached"}
+PROMPT_AI_TIMEOUT_SECONDS = 30.0
+
+
+def _normalize_requested_lora_strengths(payload: dict[str, Any]) -> dict[str, Any]:
+    result = dict(payload)
+    for field in ("loras", "auto_lora_confirmations"):
+        if not isinstance(payload.get(field), list):
+            continue
+        result[field] = []
+        for item in payload[field]:
+            if isinstance(item, dict):
+                item = dict(item)
+                for strength in ("strength", "strength_model", "strength_clip"):
+                    if strength in item:
+                        item[strength] = valid_lora_strength(item[strength])
+            result[field].append(item)
+    return result
+
 
 _IMAGE_FORMATS = {
     "PNG": (".png", "image/png"),
@@ -490,6 +511,8 @@ class DesktopEngine:
         逐个校验：归一化名必须在实时 inventory 中，且不在已禁用集合；
         无效项跳过，全部无效返回 None（空数组 = 用户移除全部，不应用）。
         """
+        if len(confirmations) > 3:
+            raise AppError(422, "TOO_MANY_LORAS", "一次最多选择 3 个 LoRA")
         excluded = self._disabled_lora_keys
         inventory_map = LoraNameIndex(name for name in inventory_names if not lora_is_excluded(name, excluded))
         profiles = {
@@ -507,6 +530,7 @@ class DesktopEngine:
         selected: list[dict[str, Any]] = []
         triggers: list[str] = []
         evidence: list[dict[str, Any]] = []
+        requested_strengths: list[tuple[float, float]] = []
         for item in confirmations:
             if not isinstance(item, dict):
                 continue
@@ -514,36 +538,49 @@ class DesktopEngine:
             actual = inventory_map.resolve(name)
             if not actual:
                 continue
-            profile = profiles.get(profile_names.resolve(actual))
+            profile = profiles.get(profile_names.resolve(actual, allow_legacy_target=True))
+            if profile is not None:
+                profile_key = lora_path_key(profile.lora_name)
+                if (("/" in profile_key and profile_key != lora_path_key(actual))
+                        or inventory_map.resolve(profile.lora_name) != actual):
+                    profile = None
             if profile is None and lora_path_key(actual) in other_family_names:
                 continue
             if any(entry["name"] == actual for entry in selected):
                 continue
             entry: dict[str, Any] = {"id": actual, "name": actual}
+            defaults = self.lora_service.default_strengths.get(family, (.75, .75))
+            original_model = (valid_lora_strength(profile.strength_model) if profile else None) or defaults[0]
+            original_clip = (valid_lora_strength(profile.strength_clip) if profile else None) or defaults[1]
+            user_model = valid_lora_strength(item.get("strength_model", item.get("strength")))
+            user_clip = valid_lora_strength(item.get("strength_clip")) if "strength_clip" in item else user_model
+            requested_strengths.append((user_model or original_model, user_clip or original_clip))
+            resolved = self.lora_service.resolve_strengths(
+                LoraSelection(key=profile.key if profile else "", lora_name=actual, family=family),
+                family=family, user_strengths=item,
+            )
+            entry["strength_model"] = resolved.strength_model
+            entry["strength_clip"] = resolved.strength_clip
             if profile is not None:
-                defaults = self.lora_service.resolve_strengths(
-                    LoraSelection(key=profile.key, lora_name=actual, family=family), family=family,
-                )
-                entry["strength_model"] = defaults.strength_model
-                entry["strength_clip"] = defaults.strength_clip
                 triggers.extend(profile.trigger_words)
                 evidence.append(profile.to_dict())
-            else:
-                try:
-                    strength = float(item.get("strength"))
-                except (TypeError, ValueError):
-                    strength = None
-                # 钳制到合理区间：前端兜底可能把匹配分数（>90）当强度传上来
-                if strength is not None and 0 < strength <= 1.5:
-                    entry["strength_model"] = strength
-                    entry["strength_clip"] = strength
-                else:
-                    entry["strength_model"] = 0.75
-                    entry["strength_clip"] = 0.70
             selected.append(entry)
         if not selected:
             return None
         apply_multi_lora_strength_caps(selected)
+        strength_warnings = []
+        for entry, requested in zip(selected, requested_strengths):
+            entry["strength"] = entry["strength_model"]
+            for label, field, before in (
+                ("强度", "strength_model", requested[0]),
+                ("CLIP 强度", "strength_clip", requested[1]),
+            ):
+                if before > entry[field]:
+                    reason = "多个 LoRA 叠加" if len(selected) > 1 else "当前模型族的 LoRA"
+                    ending = "以免互相干扰" if len(selected) > 1 else "以保持画面稳定"
+                    warning = f"{reason}，{label}已从 {before:g} 降到 {entry[field]:g} {ending}"
+                    if warning not in strength_warnings:
+                        strength_warnings.append(warning)
         return AutoLoraResolution(
             loras=tuple(selected),
             triggers=tuple(
@@ -558,13 +595,19 @@ class DesktopEngine:
                 "multi": len(selected) > 1,
                 "source": "confirmed",
                 "matches": evidence,
+                "loras": selected,
+                "strength_warnings": strength_warnings,
                 "reason": "",
                 "suggestions": [],
             },
         )
 
-    async def _resolve_auto_loras(self, prompt: str, family: str, inventory_names: Iterable[str]) -> AutoLoraResolution:
-        preview = await self.lora_library.resolve_for_prompt(prompt, family=family, allow_llm=True)
+    async def _resolve_auto_loras(
+        self, prompt: str, family: str, inventory_names: Iterable[str], *, translated_prompt: str = "",
+    ) -> AutoLoraResolution:
+        preview = await self.lora_library.resolve_for_prompts(
+            prompt, translated_prompt=translated_prompt, family=family, allow_llm=True,
+        )
         inventory = LoraNameIndex(inventory_names)
         eligible = []
         suggestions = []
@@ -583,7 +626,9 @@ class DesktopEngine:
             else:
                 suggestions.append(candidate)
         candidates = eligible[:3] if preview.get("multi") else eligible[:1]
-        applied = self._apply_auto_lora_confirmations(candidates, family, inventory_names)
+        applied = self._apply_auto_lora_confirmations(
+            [{"name": candidate["name"]} for candidate in candidates], family, inventory_names,
+        )
         metadata = dict(applied.metadata) if applied else {"family": family, "multi": False, "matches": []}
         metadata.update({
             "source": "auto_exact" if applied else "none",
@@ -825,7 +870,7 @@ class DesktopEngine:
             {"id": name, "name": name, "label": Path(name).name, "family": "illustrious", "compat": "ready"}
             for name in probe.get("checkpoints", [])
         ]
-        loras = [self._catalog_lora(name) for name in probe.get("loras", [])]
+        loras = [self._catalog_lora(name, inventory_names=probe.get("loras", [])) for name in probe.get("loras", [])]
         nodes = [
             {"name": name, "installed": False}
             for name in probe.get("missing_nodes", [])
@@ -902,9 +947,12 @@ class DesktopEngine:
         role: str | None = None,
         triggers: list[str] | None = None,
         disabled: bool | None = None,
+        strength_model: float | None = None,
+        strength_clip: float | None = None,
     ) -> dict[str, Any]:
         return self.lora_library.update(
-            asset_id, aliases=aliases, role=role, triggers=triggers, disabled=disabled
+            asset_id, aliases=aliases, role=role, triggers=triggers, disabled=disabled,
+            strength_model=strength_model, strength_clip=strength_clip,
         )
 
     def lora_library_quarantine(self, asset_id: int, *, reason: str = "") -> dict[str, Any]:
@@ -945,9 +993,13 @@ class DesktopEngine:
         return {"processed": processed, "total": total}
 
     async def lora_library_match_preview(
-        self, prompt: str, *, family: str = "illustrious", limit: int = 8
+        self, prompt: str, *, family: str = "illustrious", limit: int = 8,
+        source_prompt: str | None = None,
     ) -> dict[str, Any]:
-        return await self.lora_library.match_preview(prompt, family=family, limit=limit)
+        prepared = await self._prepare_prompt({"prompt": source_prompt or prompt, "family": family})
+        return await self.lora_library.resolve_for_prompts(
+            prompt, translated_prompt=prepared.final_prompt, family=family, limit=limit,
+        )
 
     async def lora_library_scan_local(self) -> dict[str, Any]:
         """扫描本机 LoRA 目录，把已有权重文件登记进本地库（幂等）。"""
@@ -1085,9 +1137,15 @@ class DesktopEngine:
         except Exception as exc:  # metadata enrichment must never affect probe/catalog
             logger.warning("LoRA metadata enrichment skipped: %s", _redact_diagnostic_text(exc))
 
-    def _catalog_lora(self, name: str) -> dict[str, Any]:
-        wanted = LoraNameIndex(self._lora_profile_index).resolve(name)
+    def _catalog_lora(self, name: str, *, inventory_names: Iterable[str] | None = None) -> dict[str, Any]:
+        wanted = LoraNameIndex(self._lora_profile_index).resolve(name, allow_legacy_target=True)
         matches = self._lora_profile_index.get(wanted, [])
+        inventory = LoraNameIndex(inventory_names) if inventory_names is not None else None
+        matches = [
+            item for item in matches
+            if ("/" not in lora_path_key(item.lora_name) or lora_path_key(item.lora_name) == lora_path_key(name))
+            and (inventory is None or inventory.resolve(item.lora_name) == name)
+        ]
         profile = matches[0] if matches else None
         return {
             "id": name,
@@ -1095,7 +1153,9 @@ class DesktopEngine:
             "label": Path(name).stem,
             "family": profile.family if profile and len({item.family for item in matches}) == 1 else "any",
             "compat": "ready",
-            "strength": profile.strength_model if profile and profile.strength_model is not None else 0.8,
+            "strength": valid_lora_strength(profile.strength_model) if profile and valid_lora_strength(profile.strength_model) else .75,
+            "strength_model": valid_lora_strength(profile.strength_model) if profile and valid_lora_strength(profile.strength_model) else .75,
+            "strength_clip": valid_lora_strength(profile.strength_clip) if profile and valid_lora_strength(profile.strength_clip) else .75,
             "profiled": bool(profile),
             "character": profile.character if profile else "",
             "aliases": list(profile.aliases) if profile else [],
@@ -1104,6 +1164,7 @@ class DesktopEngine:
         }
 
     async def submit_job(self, payload: dict[str, Any]) -> JobRecord:
+        payload = _normalize_requested_lora_strengths(payload)
         if not self._accepting:
             raise AppError(503, "BACKEND_RESTARTED", "后端尚未就绪或正在退出")
         client_id = str(payload.get("client_request_id") or uuid.uuid4().hex)
@@ -1184,7 +1245,14 @@ class DesktopEngine:
         row = self.db.connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None or row["state"] == "cancelled":
             return
-        payload = json.loads(row["request_json"] or "{}")
+        original_payload = json.loads(row["request_json"] or "{}")
+        payload = _normalize_requested_lora_strengths(original_payload)
+        if payload != original_payload:
+            with self.db.transaction():
+                self.db.connection.execute(
+                    "UPDATE jobs SET request_json = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False), job_id),
+                )
         resume_prompt_id = str(row["comfy_prompt_id"] or "").strip() or None
         if resume_prompt_id:
             await self._resume_job(job_id, payload, resume_prompt_id)
@@ -1195,8 +1263,7 @@ class DesktopEngine:
         if self._consume_cancel(job_id):
             return
         if prompt_result.source != "llm" and re.search(r"[\u4e00-\u9fff]", prompt_result.cleaned_prompt):
-            self._attach_prompt_debug(job_id, raw_prompt, prompt_result, payload)
-            raise AppError(422, "PROMPT_TRANSLATION_FAILED", "中文提示词转译未成功，已停止生成，避免浪费采样时间。" + "；".join(prompt_result.warnings[:1]))
+            prompt_result.warnings.append("提示词 AI 未完成转译，中文描述可能效果不佳，建议配置或改用英文标签")
         execution_payload = dict(payload)
         user_prompt = prompt_result.final_prompt
         execution_payload["prompt"] = prompt_result.final_prompt
@@ -1219,6 +1286,8 @@ class DesktopEngine:
                 else []
             )
             if selected_loras:
+                if len(selected_loras) > 3:
+                    raise AppError(422, "TOO_MANY_LORAS", "一次最多选择 3 个 LoRA")
                 inventory_index = LoraNameIndex(inventory.loras)
                 for item in selected_loras:
                     requested_lora = item.get("name") or item.get("lora_name") or item.get("id")
@@ -1227,17 +1296,18 @@ class DesktopEngine:
                         raise AppError(422, "LORA_UNAVAILABLE", "所选 LoRA 不在 ComfyUI 列表中或存在同名歧义，请刷新列表并选择完整相对路径")
                     if lora_is_excluded(actual_name, self._disabled_lora_keys):
                         raise AppError(422, "LORA_DISABLED", "所选 LoRA 已禁用、隔离或缺失，请检查本地库")
-                    known_family = self._catalog_lora(actual_name)["family"]
+                    known_family = self._catalog_lora(actual_name, inventory_names=inventory.loras)["family"]
                     requested_family = str(payload.get("family") or "illustrious")
                     if known_family in {"anima", "illustrious"} and known_family != requested_family:
                         raise AppError(422, "LORA_FAMILY_MISMATCH", "所选 LoRA 与当前模型族不兼容，请切换模型族或重新选择 LoRA")
                     item["name"] = actual_name
                     item["id"] = actual_name
-                execution_payload["loras"] = selected_loras
-                auto_lora = AutoLoraResolution(
-                    loras=tuple(selected_loras), triggers=(),
-                    metadata={"family": requested_family, "source": "manual", "matches": selected_loras, "suggestions": [], "reason": ""},
+                auto_lora = self._apply_auto_lora_confirmations(
+                    selected_loras, requested_family, inventory.loras,
                 )
+                if auto_lora is not None:
+                    execution_payload["loras"] = list(auto_lora.loras)
+                    auto_lora.metadata["source"] = "manual"
             elif isinstance(payload.get("auto_lora_confirmations"), list):
                 # 前端已预览并确认/移除：以确认列表为准（空数组 = 全部移除不应用）。
                 auto_lora = self._apply_auto_lora_confirmations(
@@ -1273,23 +1343,39 @@ class DesktopEngine:
                     raw_prompt,
                     str(payload.get("family") or "illustrious"),
                     inventory.loras,
+                    translated_prompt=prompt_result.final_prompt,
                 )
                 if auto_lora.loras:
                     execution_payload["loras"] = list(auto_lora.loras)
             prompt_result.meta["auto_lora"] = auto_lora.metadata if auto_lora else {
                 "source": "none", "reason": "no_candidates", "suggestions": [],
             }
+            if auto_lora:
+                prompt_result.warnings.extend(auto_lora.metadata.get("strength_warnings", []))
             if execution_payload.get('loras'):
+                cleaned_translation, removed_identities = filter_translated_lora_identities(
+                    self.lora_service, str(payload.get("family") or "illustrious"),
+                    execution_payload["loras"], prompt=raw_prompt,
+                    translated_prompt=prompt_result.final_prompt,
+                    inventory_names=inventory.loras,
+                )
+                prompt_result.final_prompt = cleaned_translation
+                if removed_identities:
+                    prompt_result.meta["removed_translated_identities"] = removed_identities
+                    prompt_result.warnings.append("已按原始描述和所选 LoRA 修正转译中的角色名称")
                 injection = resolve_selected_lora_prompt(
                     self.lora_service, str(payload.get('family') or 'illustrious'),
                     execution_payload['loras'], self._disabled_lora_keys,
                     prompt=raw_prompt, translated_prompt=prompt_result.final_prompt,
+                    inventory_names=inventory.loras,
                 )
                 prompt_result.meta['lora_injection'] = injection.to_dict()
                 prompt_result.final_prompt = merge_prompt_tags(prompt_result.final_prompt, injection.tags)
                 execution_payload['prompt'] = prompt_result.final_prompt
                 if not injection.known_triggers:
                     prompt_result.warnings.append('所选 LoRA 尚无已确认触发词；模型会加载，角色外观可能不稳定，请在 LoRA 档案中补充作者触发词。')
+                elif any(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", tag) for tag in injection.tags):
+                    prompt_result.warnings.append("作者触发词包含中文或日文，已原样保留；识别效果取决于模型，请优先使用作者提供的触发词")
             checkpoint = self._select_checkpoint(source, payload, list(inventory.checkpoints))
             uploaded_name = None
             source_bytes = await self._source_bytes(payload)
@@ -1337,6 +1423,8 @@ class DesktopEngine:
                 "prompt_warnings": list(prompt_result.warnings),
                 "vision_reverse": vision_meta,
                 "auto_lora": auto_lora.metadata if auto_lora is not None else None,
+                "loras": list(execution_payload.get("loras") or []),
+                "requested_loras": list(payload.get("loras") or payload.get("auto_lora_confirmations") or []),
             },
         )
 
@@ -1363,6 +1451,8 @@ class DesktopEngine:
             metadata={
                 "prompt_source": debug.get("source", "recovered"),
                 "prompt_warnings": debug.get("warnings", []),
+                "loras": list(debug.get("loras") or []),
+                "auto_lora": debug.get("auto_lora"),
                 "recovered": True,
             },
         )
@@ -1411,32 +1501,68 @@ class DesktopEngine:
     async def _prepare_prompt(self, payload: Mapping[str, Any]):
         settings = self.config.snapshot()
         provider = settings.get("ai_provider") if isinstance(settings.get("ai_provider"), Mapping) else {}
-        llm_client = None
-        if provider.get("enabled"):
+        family = str(payload.get("family") or "illustrious")
+        raw = str(payload.get("prompt") or "")
+        secret = (self.config.get_secret("ai_api_key") or "") if provider.get("enabled") else ""
+        cache_key = hashlib.sha256(
+            json.dumps([family, raw, provider, secret], ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        if not hasattr(self, "_prompt_cache"):
+            self._prompt_cache = OrderedDict()
+            self._prompt_pending = {}
+        cached = self._prompt_cache.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            self._prompt_cache.move_to_end(cache_key)
+            return copy.deepcopy(cached[1])
+
+        async def prepare():
             try:
-                llm_client = OpenAICompatibleLLMClient(
-                    str(provider.get("base_url") or ""),
-                    self.config.get_secret("ai_api_key") or "",
-                    timeout_seconds=resolve_provider(settings).timeout_seconds,
+                client = None
+                if provider.get("enabled"):
+                    try:
+                        client = OpenAICompatibleLLMClient(
+                            str(provider.get("base_url") or ""), secret,
+                            timeout_seconds=min(PROMPT_AI_TIMEOUT_SECONDS, resolve_provider(settings).timeout_seconds),
+                        )
+                    except ValueError:
+                        logger.warning("提示词 AI 配置无效，使用原始提示词")
+                service = PromptService(
+                    config={
+                        "family": family,
+                        "llm": {"enabled": bool(provider.get("enabled")),
+                                "model": str(provider.get("model") or ""),
+                                "max_tokens": 800, "temperature": 0.2},
+                    },
+                    llm_port=client,
                 )
-            except ValueError as exc:
-                logger.warning("AI provider configuration ignored: %s", exc)
-        service = PromptService(
-            config={
-                "family": str(payload.get("family") or "illustrious"),
-                "llm": {
-                    "enabled": bool(provider.get("enabled")),
-                    "model": str(provider.get("model") or ""),
-                    "max_tokens": 800,
-                    "temperature": 0.2,
-                },
-            },
-            llm_port=llm_client,
-        )
-        result = await service.process(str(payload.get("prompt") or ""))
-        # 提示词注入已上收到 llm_client.complete() 咽喉点（LLM 请求头部注入），
-        # 出图提示词完全按程序默认流程生成，这里不做任何注入后处理。
-        return result
+                try:
+                    result = await asyncio.wait_for(
+                        service.process(raw), timeout=PROMPT_AI_TIMEOUT_SECONDS,
+                    )
+                    if result.source != "llm" and provider.get("enabled"):
+                        result.warnings = ["提示词 AI 暂时不可用，已使用原始提示词"]
+                except asyncio.TimeoutError:
+                    result = await PromptService(config={"family": family}).process(raw)
+                    result.warnings = ["提示词 AI 响应超时，已使用原始提示词"]
+                lifetime = 300 if result.source == "llm" else 15
+                self._prompt_cache[cache_key] = (time.monotonic() + lifetime, copy.deepcopy(result))
+                self._prompt_cache.move_to_end(cache_key)
+                while len(self._prompt_cache) > 128:
+                    self._prompt_cache.popitem(last=False)
+                return result
+            finally:
+                self._prompt_pending.pop(cache_key, None)
+
+        pending = self._prompt_pending.get(cache_key)
+        if pending is None:
+            pending = asyncio.create_task(prepare(), name="winefox-prompt-translation")
+            self._prompt_pending[cache_key] = pending
+            if not hasattr(self, "_bg_tasks"):
+                self._bg_tasks = set()
+            self._bg_tasks.add(pending)
+            pending.add_done_callback(self._bg_tasks.discard)
+        # A cancelled preview must not abort a translation awaited by submission.
+        return copy.deepcopy(await asyncio.shield(pending))
 
     async def _reverse_prompt_with_vision(
         self,
@@ -1670,6 +1796,8 @@ class DesktopEngine:
             {
                 "name": str(item.get("name") or item.get("id") or ""),
                 "strength": item.get("strength_model", item.get("strength")),
+                "strength_model": item.get("strength_model", item.get("strength")),
+                "strength_clip": item.get("strength_clip", item.get("strength_model", item.get("strength"))),
             }
             for item in (execution_payload.get("loras") or [])
             if isinstance(item, dict)

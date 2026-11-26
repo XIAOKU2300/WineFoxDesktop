@@ -113,7 +113,7 @@ export const api = {
   loraLibraryQuarantine: (id, reason, options = {}) => request(`/lora/library/${encodeURIComponent(id)}/quarantine`, { ...options, method: "POST", body: JSON.stringify({ reason }) }),
   loraLibraryRestore: (id, options = {}) => request(`/lora/library/${encodeURIComponent(id)}/restore`, { ...options, method: "POST" }),
   loraLibraryMatchPreview: (prompt, family, limit, options = {}) => request("/lora/library/match-preview", { ...options, method: "POST", body: JSON.stringify({ prompt, family, limit }) }),
-  loraMatchPreview: ({ prompt, family, limit = 10 } = {}, options = {}) => request("/lora/library/match-preview", { ...options, method: "POST", body: JSON.stringify({ prompt, family, limit }) }),
+  loraMatchPreview: ({ prompt, source_prompt, family, limit = 10 } = {}, options = {}) => request("/lora/library/match-preview", { ...options, method: "POST", body: JSON.stringify({ prompt, source_prompt, family, limit }) }),
   loraScanLocal: (options = {}) => request("/lora/library/scan-local", { ...options, method: "POST", body: JSON.stringify({}) }),
   loraProfilesImportJson: (options = {}) => request("/lora/profiles/import-json", { ...options, method: "POST", body: JSON.stringify({}) }),
   loraProfilesExportJson: (options = {}) => request("/lora/profiles/export-json", options),

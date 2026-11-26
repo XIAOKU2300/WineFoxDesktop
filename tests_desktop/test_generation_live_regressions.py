@@ -17,7 +17,7 @@ from desktop_runtime.lora_profiles import profile_from_comfy_metadata, resolve_s
 from desktop_runtime.lora_import import provider_lora_profile
 from winefox_core.lora_service import LoraService
 from winefox_core.storage import Database
-from desktop_backend.errors import AppError
+from winefox_core.prompt_service import PromptResult
 
 
 class ChunkedProviderTests(unittest.IsolatedAsyncioTestCase):
@@ -63,18 +63,24 @@ class ChunkedProviderTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GenerationSafetyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_failed_chinese_translation_never_submits_gpu_work(self):
+    async def test_failed_chinese_translation_warns_and_continues_preparation(self):
         engine=object.__new__(DesktopEngine)
         engine.db=Database(':memory:'); engine.db.initialize()
         try:
             engine._cancel_requested=set()
-            engine._prepare_prompt=AsyncMock(return_value=SimpleNamespace(source='fallback',cleaned_prompt='在沙滩上跳舞',warnings=['AI 请求失败']))
-            engine._attach_prompt_debug=lambda *args: None
-            engine._select_workflow=lambda *args: self.fail('must not select or submit a GPU workflow')
+            prepared = PromptResult(
+                raw_prompt='在沙滩上跳舞', cleaned_prompt='在沙滩上跳舞',
+                final_prompt='在沙滩上跳舞', negative_prompt='', seed=None,
+                source='fallback', warnings=['AI 请求失败'],
+            )
+            engine._prepare_prompt=AsyncMock(return_value=prepared)
+            def reached_workflow(*args):
+                raise LookupError('workflow preparation reached')
+            engine._select_workflow=reached_workflow
             cur=engine.db.connection.execute("INSERT INTO jobs(client_request_id,mode,state,request_json,created_at,updated_at) VALUES ('fixture','txt2img','queued',?, 'now','now')",(json.dumps({'prompt':'在沙滩上跳舞'}),))
-            with self.assertRaises(AppError) as caught:
+            with self.assertRaisesRegex(LookupError, 'workflow preparation reached'):
                 await engine._run_job(cur.lastrowid)
-            self.assertEqual(caught.exception.code,'PROMPT_TRANSLATION_FAILED')
+            self.assertTrue(any('中文描述可能效果不佳' in value for value in prepared.warnings))
         finally:
             engine.db.close()
 

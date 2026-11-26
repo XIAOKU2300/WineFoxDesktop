@@ -19,6 +19,7 @@ from winefox_core.lora_service import (
     LoraProfile,
     SUPPORTED_MODEL_FAMILIES,
     normalize_lora_key,
+    valid_lora_strength,
 )
 from winefox_core.storage_models import (
     json_dumps,
@@ -44,6 +45,7 @@ MATCH_REASONS = {
     "family_mismatch": "匹配的 LoRA 属于其他模型族",
     "confirmation_required": "检测到可能的角色 LoRA，确认后可用它重画",
     "removed": "已按你的选择移除自动 LoRA",
+    "profiles_changed": "LoRA 档案已更新，请重新匹配",
 }
 
 
@@ -177,7 +179,17 @@ class LoraLibraryService:
     def _profile_for_asset(self, asset: Any) -> tuple[Any, dict[str, Any]]:
         records = self.profile_store.get_family(asset.model_family)
         names = [str(rec.profile.get("lora") or rec.profile.get("lora_name") or "") for rec in records]
-        wanted = LoraNameIndex(names).resolve(asset.comfy_key or asset.filename)
+        requested = asset.comfy_key or asset.filename
+        wanted = LoraNameIndex(names).resolve(requested, allow_legacy_target=True)
+        if wanted and lora_path_key(wanted) != lora_path_key(requested):
+            if "/" in lora_path_key(wanted):
+                return None, {}
+            inventory = LoraNameIndex(
+                item.comfy_key or item.filename
+                for item in self.asset_store.list(model_family=asset.model_family, limit=_MAX_LIST)
+            )
+            if lora_path_key(inventory.resolve(wanted)) != lora_path_key(requested):
+                return None, {}
         for rec in records:
             profile = dict(rec.profile or {})
             if wanted and lora_path_key(profile.get("lora") or profile.get("lora_name") or "") == lora_path_key(wanted):
@@ -208,6 +220,8 @@ class LoraLibraryService:
             "character": _public_text(character, 100),
             "aliases": [_public_text(item, 100) for item in aliases if _public_text(item, 100)],
             "has_chinese_name": bool(re.search(r"[\u3400-\u9fff]", " ".join([character, *aliases]))),
+            "strength_model": valid_lora_strength(profile.get("strength_model")) or .75,
+            "strength_clip": valid_lora_strength(profile.get("strength_clip")) or .75,
             "triggers": [_public_text(item, 100) for item in triggers if _public_text(item, 100)],
             "trigger_candidates": [_public_text(item, 100) for item in text_list(profile.get("suggested_trigger_words")) if _public_text(item, 100)],
             "role": [_public_text(item, 100) for item in role if _public_text(item, 100)],
@@ -319,11 +333,25 @@ class LoraLibraryService:
         role=None,
         triggers=None,
         disabled=None,
+        strength_model=None,
+        strength_clip=None,
     ) -> dict:
+        strengths = {}
+        for name, value in (("strength_model", strength_model), ("strength_clip", strength_clip)):
+            if value is not None:
+                if type(value) not in (int, float) or valid_lora_strength(value) is None:
+                    raise AppError(422, "LORA_STRENGTH_INVALID", "LoRA 默认强度必须大于 0 且不超过 1.5")
+                strengths[name] = float(value)
         asset = self._require_asset(asset_id)
         rec, profile = self._profile_for_asset(asset)
         if not profile:
             key = Path(asset.filename).stem
+            if self.profile_store.get(asset.model_family, key) is not None:
+                key = asset.comfy_key or asset.filename
+                suffix = 2
+                while self.profile_store.get(asset.model_family, key) is not None:
+                    key = f"{asset.filename}#{suffix}"
+                    suffix += 1
             profile = {
                 "lora": asset.comfy_key or asset.filename,
                 "character": "",
@@ -335,6 +363,7 @@ class LoraLibraryService:
             }
         else:
             key = rec.display_key
+        profile.update(strengths)
         if aliases is not None:
             profile["aliases"] = _clean_list(aliases)
             profile["aliases_authoritative"] = True
@@ -600,7 +629,13 @@ class LoraLibraryService:
             key = lora_path_key(filename)
             if not key:
                 continue
-            profile_hit = profiles_by_file.get(profile_names.resolve(filename))
+            profile_key = profile_names.resolve(filename, allow_legacy_target=True)
+            if profile_key and (
+                ("/" in profile_key and profile_key != key)
+                or lora_path_key(candidate_names.resolve(profile_key)) != key
+            ):
+                profile_key = None
+            profile_hit = profiles_by_file.get(profile_key)
             if profile_hit is not None:
                 family, _display, character = profile_hit
             else:
@@ -708,6 +743,73 @@ class LoraLibraryService:
 
     async def match_preview(self, prompt: str, *, family: str, limit: int = 8) -> dict:
         return await self.resolve_for_prompt(prompt, family=family, limit=limit)
+
+    async def resolve_for_prompts(
+        self, prompt: str, *, translated_prompt: str = "", family: str,
+        allow_llm: bool = True, limit: int = 8,
+    ) -> dict:
+        """Merge both texts with raw identity priority and one bounded AI fallback."""
+        for attempt in range(2):
+            result, revisions = await self._resolve_for_prompts_snapshot(
+                prompt, translated_prompt=translated_prompt, family=family,
+                allow_llm=allow_llm and attempt == 0, limit=limit,
+            )
+            revision = self._family_revision(result["family"])
+            if all(value == revision for value in revisions):
+                return result
+        return {
+            **result, "matches": [], "revision": revision,
+            "reason": "profiles_changed", "reason_text": MATCH_REASONS["profiles_changed"],
+        }
+
+    async def _resolve_for_prompts_snapshot(
+        self, prompt: str, *, translated_prompt: str, family: str,
+        allow_llm: bool, limit: int,
+    ) -> tuple[dict, list[int]]:
+        raw = await self.resolve_for_prompt(prompt, family=family, allow_llm=False, limit=limit)
+        if raw.get("reason") == "ambiguous":
+            return raw, [raw["revision"]]
+        translated_text = _bounded_text(translated_prompt, PROMPT_MATCH_LIMIT)
+        translated = None
+        if translated_text and translated_text != raw["prompt"]:
+            translated = await self.resolve_for_prompt(
+                translated_text, family=family, allow_llm=False, limit=limit,
+            )
+        if not raw["matches"] and translated and translated.get("reason") == "ambiguous":
+            return {**translated, "prompt": raw["prompt"]}, [raw["revision"], translated["revision"]]
+        matches, seen = [], {}
+        for origin, result in (("raw", raw), ("translated", translated)):
+            for item in (result or {}).get("matches", []):
+                key = lora_path_key(item.get("name"))
+                if key and key not in seen:
+                    entry = {**item, "matched_from": origin}
+                    seen[key] = entry
+                    matches.append(entry)
+                elif key and item.get("match_kind") == "exact" and seen[key].get("match_kind") != "exact":
+                    entry = seen[key]
+                    original_name, original_origin = entry["name"], entry["matched_from"]
+                    entry.update(item, name=original_name, matched_from=original_origin, exact_from=origin)
+        if not matches and allow_llm and raw.get("reason") == "no_candidates":
+            fallback = await self.resolve_for_prompt(
+                prompt, family=family, allow_llm=True, limit=limit,
+            )
+            matches = [{**item, "matched_from": "raw"} for item in fallback["matches"]]
+            raw = fallback
+        multi = bool(raw.get("multi")) or (
+            self._build_service().has_multi_character_intent(prompt) and len(matches) > 1
+        )
+        matches = matches[:min(3, max(1, int(limit))) if multi else 1]
+        diagnostics = raw
+        if (not matches and raw.get("reason") == "no_candidates" and translated
+                and translated.get("reason") != "no_candidates"):
+            diagnostics = translated
+        return {
+            **raw, "matches": matches, "multi": multi,
+            "reason": "" if matches else diagnostics.get("reason"),
+            "reason_text": "" if matches else diagnostics.get("reason_text"),
+            "cross_family_suggestion": diagnostics.get("cross_family_suggestion"),
+            "translated_prompt": translated_text,
+        }, [result["revision"] for result in (raw, translated) if result is not None]
 
     async def resolve_for_prompt(
         self, prompt: str, *, family: str, allow_llm: bool = True, limit: int = 8,

@@ -20,6 +20,7 @@ from winefox_core.lora_service import (
     is_generic_term,
     normalize_match_key,
     normalize_lora_key,
+    valid_lora_strength,
 )
 
 logger = logging.getLogger("winefox.runtime.lora_profiles")
@@ -466,16 +467,18 @@ def load_lora_profiles(
 _MULTI_MODEL_CAPS = {2: 0.65}
 _MULTI_CLIP_CAPS = {2: 0.72}
 _DEFAULT_MODEL_STRENGTH = 0.75
-_DEFAULT_CLIP_STRENGTH = 0.70
+_DEFAULT_CLIP_STRENGTH = 0.75
 
 
-def apply_multi_lora_strength_caps(selected: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def apply_multi_lora_strength_caps(
+    selected: list[dict[str, Any]], *, warnings: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """对多 LoRA 选择应用 safe_chain 强度上限，并补齐/清洗缺失强度。"""
     count = len(selected or [])
     if not count:
         return selected
-    model_cap = _MULTI_MODEL_CAPS.get(count, 0.58 if count > 2 else 1.0)
-    clip_cap = _MULTI_CLIP_CAPS.get(count, 0.64 if count > 2 else 1.0)
+    model_cap = _MULTI_MODEL_CAPS.get(count, 0.58 if count > 2 else 1.5)
+    clip_cap = _MULTI_CLIP_CAPS.get(count, 0.64 if count > 2 else 1.5)
     for entry in selected:
         if not isinstance(entry, dict):
             continue
@@ -483,19 +486,22 @@ def apply_multi_lora_strength_caps(selected: list[dict[str, Any]]) -> list[dict[
         clip = _coerce_strength(entry.get("strength_clip"), _DEFAULT_CLIP_STRENGTH)
         entry["strength_model"] = round(min(model, model_cap), 4)
         entry["strength_clip"] = round(min(clip, clip_cap), 4)
+        if warnings is not None and count > 1:
+            for label, before, after in (
+                ("模型强度", model, entry["strength_model"]),
+                ("CLIP 强度", clip, entry["strength_clip"]),
+            ):
+                if before > after:
+                    warning = f"多个 LoRA 叠加，{label}已从 {before:g} 降到 {after:g} 以免互相干扰"
+                    if warning not in warnings:
+                        warnings.append(warning)
         if "strength" in entry:
             entry["strength"] = entry["strength_model"]
     return selected
 
 
 def _coerce_strength(value: Any, default: float) -> float:
-    try:
-        strength = float(value)
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(strength) or strength < -1.5 or strength > 1.5:
-        return default
-    return strength
+    return valid_lora_strength(value) or default
 
 
 def resolve_prompt_loras(
@@ -552,8 +558,12 @@ def resolve_selected_lora_triggers(
     *,
     prompt: str = '',
     translated_prompt: str = '',
+    inventory_names: Iterable[str] = (),
 ) -> tuple[str, ...]:
-    return resolve_selected_lora_prompt(service, family, selections, excluded_keys, prompt=prompt, translated_prompt=translated_prompt).tags
+    return resolve_selected_lora_prompt(
+        service, family, selections, excluded_keys, prompt=prompt,
+        translated_prompt=translated_prompt, inventory_names=inventory_names,
+    ).tags
 
 
 def resolve_selected_lora_prompt(
@@ -564,6 +574,7 @@ def resolve_selected_lora_prompt(
     *,
     prompt: str = '',
     translated_prompt: str = '',
+    inventory_names: Iterable[str] = (),
 ):
     """Plan request-specific injection for manual, confirmed and automatic LoRAs."""
     from winefox_core.lora_binding import LoraNameIndex, lora_is_excluded, lora_path_key
@@ -577,13 +588,23 @@ def resolve_selected_lora_prompt(
         and not lora_is_excluded(profile.lora_name, excluded)
     }
     index = LoraNameIndex(profiles)
+    inventory = tuple(inventory_names)
+    available = LoraNameIndex(inventory) if inventory else None
     selected = []
     for selection in selections:
         if not isinstance(selection, dict):
             continue
         name = selection.get("name") or selection.get("id") or selection.get("lora_name")
-        profile = profiles.get(index.resolve(name))
+        profile = profiles.get(index.resolve(name, allow_legacy_target=True))
         if profile is None:
+            continue
+        profile_name = lora_path_key(profile.lora_name)
+        actual_name = lora_path_key(available.resolve(name)) if available else lora_path_key(name)
+        if "/" in profile_name and profile_name != actual_name:
+            continue
+        if available and (
+            not actual_name or lora_path_key(available.resolve(profile.lora_name)) != actual_name
+        ):
             continue
         if profile.trigger_words and service._profile_is_multi_character_pack(profile):
             # Keep existing multi-character-pack routing before applying edit
@@ -603,6 +624,59 @@ def merge_prompt_tags(prompt: str, tags: Iterable[str]) -> str:
             parts.append(value)
             seen.add(trigger_key(value))
     return ", ".join(parts)
+
+
+def filter_translated_lora_identities(
+    service: LoraService, family: str, selections: Iterable[dict[str, Any]],
+    *, prompt: str, translated_prompt: str, inventory_names: Iterable[str] = (),
+) -> tuple[str, list[str]]:
+    """Remove only whole known identity tags introduced by a mistaken translation."""
+    from winefox_core.lora_binding import LoraNameIndex, lora_path_key, split_prompt_tags
+    from winefox_core.lora_prompt import tag_scope
+
+    inventory = tuple(inventory_names)
+    available = LoraNameIndex(inventory) if inventory else None
+
+    def bound_name(name: Any) -> str:
+        marker = lora_path_key(name)
+        if available is None:
+            return marker
+        actual = lora_path_key(available.resolve(name))
+        return actual if "/" not in marker or marker == actual else ""
+
+    selected_names = {
+        bound_name(item.get("name") or item.get("lora_name") or item.get("id"))
+        for item in selections if isinstance(item, dict)
+    } - {""}
+    if not selected_names:
+        return translated_prompt, []
+    profiles = list(service.profiles_for(family).values())
+    selected_profiles = {
+        lora_path_key(profile.lora_name) for profile in profiles
+        if bound_name(profile.lora_name) in selected_names
+    }
+    if available and not selected_profiles:
+        return translated_prompt, []
+    raw = service.match(prompt, family=family, include_fuzzy=False, limit=20)
+    if raw.ambiguous:
+        return translated_prompt, []
+    explicitly_named = {lora_path_key(item.lora_name) for item in raw.matches}
+    keep, remove = set(), set()
+    for profile in profiles:
+        terms = [profile.character, *profile.aliases, *profile.trigger_words]
+        markers = {
+            normalize_match_key(term) for term in terms
+            if term and not is_generic_term(term) and tag_scope(term) == "activation"
+        }
+        if lora_path_key(profile.lora_name) in selected_profiles | explicitly_named:
+            keep.update(markers)
+        else:
+            remove.update(markers)
+    remove.difference_update(keep)
+    kept, removed = [], []
+    for tag in split_prompt_tags(translated_prompt):
+        (removed if normalize_match_key(tag) in remove else kept).append(tag)
+    return (", ".join(kept) if removed else translated_prompt), removed
 
 
 #: JSON 一次性迁移版本与事件类型（源摘要不变则跳过整体导入）

@@ -195,7 +195,7 @@ class DesktopLoraProfileTests(unittest.TestCase):
             (root / "lora_profiles_anima.json").write_text(
                 json.dumps({
                     "白露": {
-                        "lora": "characters/Bailu.safetensors",
+                        "lora": "Bailu.safetensors",
                         "character": "白露",
                         "official_aliases": ["Bailu"],
                         "strength_model": 0.72,
@@ -205,11 +205,11 @@ class DesktopLoraProfileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "lora_aliases_anima.json").write_text(
-                json.dumps({"小白露": "characters/Bailu.safetensors"}, ensure_ascii=False),
+                json.dumps({"小白露": "Bailu.safetensors"}, ensure_ascii=False),
                 encoding="utf-8",
             )
             (root / "lora_character_prompts_anima.json").write_text(
-                json.dumps({"characters/Bailu.safetensors": "bailu outfit, white hair"}),
+                json.dumps({"Bailu.safetensors": "bailu outfit, white hair"}),
                 encoding="utf-8",
             )
 
@@ -491,8 +491,9 @@ class DesktopAutoLoraConfirmationTests(unittest.IsolatedAsyncioTestCase):
             assert resolved is not None
             self.assertEqual(len(resolved.loras), 1)
             self.assertEqual(resolved.loras[0]["name"], "models/loras/hoshino_mirai.safetensors")
-            self.assertEqual(resolved.loras[0]["strength_model"], 0.72)
-            self.assertEqual(resolved.loras[0]["strength_clip"], 0.68)
+            self.assertEqual(resolved.loras[0]["strength_model"], 0.82)
+            self.assertEqual(resolved.loras[0]["strength_clip"], 0.72)
+            self.assertTrue(resolved.metadata["strength_warnings"])
             self.assertIn("hoshino", resolved.triggers)
             self.assertEqual(resolved.metadata["source"], "confirmed")
             engine.db.close()

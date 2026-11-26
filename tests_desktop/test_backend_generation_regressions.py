@@ -219,13 +219,13 @@ class LoraMigrationRegressionTests(unittest.TestCase):
             {
                 "anima": {
                     "bailu": {
-                        "lora": "characters/Bailu.safetensors",
+                        "lora": "Bailu.safetensors",
                         "character": "\u767d\u9732",
                         "official_aliases": ["\u5c0f\u767d\u9732", "bailu"],
                         "activation_tags": ["bailu_character", "white hair"],
                     },
                     "jingliu": {
-                        "lora": "characters/Jingliu.safetensors",
+                        "lora": "Jingliu.safetensors",
                         "character": "\u955c\u6d41",
                         "search_terms": ["\u955c\u6d41\u5e08\u7956", "jingliu"],
                         "trigger_prompt": "jingliu_character, blindfold",

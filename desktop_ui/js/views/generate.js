@@ -13,6 +13,7 @@ const SAMPLERS = ["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp
 const SCHEDULERS = ["normal", "karras", "exponential", "sgm_uniform", "simple"];
 const LORA_PREVIEW_WAIT_MS = 3000;
 const LORA_MATCH_PROMPT_LIMIT = 2000;
+const LORA_SOURCE_PROMPT_LIMIT = 4000;
 const LORA_SOURCE_LABELS = { manual: "手动选择", confirmed: "预览确认", auto_exact: "自动精确匹配", none: "未应用" };
 const LORA_REASON_LABELS = {
   no_candidates: "没有匹配候选", ambiguous: "存在同名候选，需要确认",
@@ -35,7 +36,7 @@ export class GenerateView {
       family: defaults.family || "anima",
       workflow: defaults.workflow || "",
       params: { width: defaults.width || 832, height: defaults.height || 1216 },
-      loras: new Map(), // id -> { label, strength }
+      loras: new Map(),
       refImage: null,   // { url, width, height }
       job: null,
       result: null,     // 最近完成结果 { job, url }
@@ -54,6 +55,8 @@ export class GenerateView {
       cancelling: false,
     };
     store.set("genParams", this.state);
+    this.loraStrengths = store.get("loraStrengths") || new Map();
+    store.set("loraStrengths", this.loraStrengths);
     this.root = null;
     this.loraObserver = null;
     this.loraFallbackTarget = null;
@@ -71,6 +74,7 @@ export class GenerateView {
     const cat = store.get("catalog") || { families: [], checkpoints: [], loras: [], workflows: [] };
     this.syncWorkflow(this.state.family, this.state.mode);
     this.render();
+    this.consumeHistoryReplay();
   }
 
   async activate() {
@@ -90,7 +94,10 @@ export class GenerateView {
         }
       }
     }
-    if (this.active && this.root?.isConnected) this.scheduleAutoLoraPreview();
+    if (this.active && this.root?.isConnected) {
+      if (!this.consumeHistoryReplay()) this.scheduleAutoLoraPreview();
+      this.refreshPromptAiWarning();
+    }
   }
 
   deactivate() {
@@ -361,15 +368,18 @@ export class GenerateView {
       title: esc(aliases.length ? `${label} · ${aliases.join("、")}` : label),
     }, [
       el("span", { class: "l-name" }, esc(label)),
-      el("span", { class: "l-strength" }, active ? Number(this.state.loras.get(id).strength).toFixed(1) : "—"),
+      el("span", { class: "l-strength" }, active ? this.loraStrengthState(l).strength_model.toFixed(2) : "—"),
     ]);
     btn.addEventListener("click", () => {
-      // 仅支持单选：点击已选项取消，点击其他项替换当前选择
       const active = this.state.loras.has(id);
-      this.state.loras.clear();
-      if (!active) {
-        const strength = Number(l.strength);
-        this.state.loras.set(id, { label, strength: Number.isFinite(strength) ? strength : 0.8 });
+      if (active) {
+        this.state.loras.delete(id);
+      } else {
+        if (this.state.loras.size >= 3) {
+          toast("最多同时选择 3 个 LoRA", "warn");
+          return;
+        }
+        this.state.loras.set(id, { ...l, label, ...this.loraStrengthPayload(l) });
       }
       this.renderLoraResults();
       this.scheduleAutoLoraPreview();
@@ -386,7 +396,106 @@ export class GenerateView {
         toast("无法访问剪贴板", "warn");
       }
     });
-    return el("div", { class: "lora-chip-row", role: "listitem" }, [btn, copy]);
+    return el("div", { class: "lora-chip-row", role: "listitem" }, [
+      btn, copy, active ? this.loraStrengthControls(l) : null,
+    ]);
+  }
+
+  loraStrengthKey(item) {
+    return String(item.name || item.id || item.filename || item.key || "").replace(/\\/g, "/");
+  }
+
+  loraStrengthDefaults(item) {
+    const valid = (value, fallback) => typeof value !== "boolean" && Number.isFinite(Number(value))
+      && Number(value) > 0 && Number(value) <= 1.5 ? Number(value) : fallback;
+    const strength_model = valid(item.strength_model ?? item.strength, .75);
+    return { strength_model, strength_clip: valid(item.strength_clip, strength_model), linked: true };
+  }
+
+  loraStrengthState(item) {
+    return this.loraStrengths.get(this.loraStrengthKey(item)) || this.loraStrengthDefaults(item);
+  }
+
+  loraStrengthPayload(item) {
+    const value = this.loraStrengthState(item);
+    return { strength: value.strength_model, strength_model: value.strength_model, strength_clip: value.strength_clip };
+  }
+
+  setLoraStrength(item, field, value) {
+    const defaults = this.loraStrengthDefaults(item);
+    const next = { ...this.loraStrengthState(item) };
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0 || number > 1.5) {
+      Object.assign(next, next.linked ? defaults : { [field]: defaults[field] });
+      toast("强度需大于 0 且不超过 1.5，已恢复默认值", "info");
+    } else {
+      next[field] = number;
+      if (next.linked) next.strength_model = next.strength_clip = number;
+    }
+    this.loraStrengths.set(this.loraStrengthKey(item), next);
+  }
+
+  setLoraStrengthLinked(item, linked) {
+    const next = { ...this.loraStrengthState(item), linked };
+    if (linked) next.strength_clip = next.strength_model;
+    this.loraStrengths.set(this.loraStrengthKey(item), next);
+  }
+
+  resetLoraStrength(item) {
+    this.loraStrengths.set(this.loraStrengthKey(item), this.loraStrengthDefaults(item));
+  }
+
+  loraStrengthControls(item) {
+    const label = sanitizeResourceName(item.label || item.character || item.name || item.id) || "LoRA";
+    const control = el("div", { class: "lora-strength-controls" });
+    const rows = [];
+    const range = (field, title, primary = false) => {
+      const input = el("input", {
+        class: primary ? "lora-strength-range" : `lora-${field}-range`,
+        type: "range", min: "0", max: "1.5", step: "0.05",
+        value: this.loraStrengthState(item)[field], "aria-label": `${label} ${title}`,
+      });
+      const output = el("output", { class: "lora-strength-value" }, this.loraStrengthState(item)[field].toFixed(2));
+      rows.push({ field, input, output, primary });
+      input.addEventListener("input", (event) => {
+        this.setLoraStrength(item, field, event.target.value);
+        sync();
+      });
+      return el("label", { class: "lora-strength-line" }, [
+        el("span", { class: "text-xs" }, title), input, output,
+      ]);
+    };
+    const reset = el("button", {
+      class: "icon-btn lora-strength-reset", type: "button", title: "恢复默认", "aria-label": `${label} 恢复默认`,
+    }, [ic("refresh")]);
+    reset.addEventListener("click", () => { this.resetLoraStrength(item); sync(); });
+    const linked = el("input", { type: "checkbox", checked: this.loraStrengthState(item).linked, "aria-label": `${label} 联动调整` });
+    linked.addEventListener("change", (event) => { this.setLoraStrengthLinked(item, event.target.checked); sync(); });
+    const details = el("details", { class: "lora-strength-advanced" }, [
+      el("summary", {}, "高级"),
+      el("label", { class: "check" }, [linked, el("span", { class: "box" }, [ic("check")]), el("span", {}, "联动调整")]),
+      range("strength_model", "模型强度"),
+      range("strength_clip", "CLIP 强度"),
+    ]);
+    control.append(
+      el("div", { class: "lora-strength-main" }, [range("strength_model", "强度", true), reset]),
+      details,
+    );
+    function sync() {
+      const value = this.loraStrengthState(item);
+      linked.checked = value.linked;
+      rows.forEach(({ field, input, output, primary }) => {
+        input.value = String(value[field]);
+        input.setAttribute("aria-valuetext", value[field].toFixed(2));
+        input.disabled = !primary && field === "strength_clip" && value.linked;
+        output.textContent = value[field].toFixed(2);
+      });
+      const chipValue = control.parentNode?.querySelector(".l-strength");
+      if (chipValue) chipValue.textContent = value.strength_model.toFixed(2);
+    }
+    sync = sync.bind(this);
+    sync();
+    return control;
   }
 
   /* ============ 中栏：画布 ============ */
@@ -447,6 +556,7 @@ export class GenerateView {
           el("div", { class: "canvas-area", id: "canvas-area", tabindex: "0", role: "img" }, content),
         ]),
         this.promptDebugCard(),
+        this.promptWarningsPanel(),
         this.loraSuggestionPanel(),
         this.autoLoraPanel(),
         el("div", { class: "gen-actions gen-submit-bar" }, [
@@ -477,6 +587,14 @@ export class GenerateView {
     ]);
   }
 
+  promptWarningsPanel() {
+    const meta = this.state.job?.meta || this.state.result?.job?.meta || {};
+    const warnings = [...new Set([...(meta.prompt_warnings || []), ...(meta.prompt_debug?.warnings || [])])];
+    return el("div", {
+      id: "g-prompt-warnings", class: "gen-prompt-warnings", hidden: !warnings.length, role: "status",
+    }, warnings.map((warning) => el("p", {}, warning)));
+  }
+
   /* 调试模式（连点 Logo 10 次开启）下展示提示词处理全貌：
    * 原文 → 清理后 → 转译最终 prompt / 负面词，以及来源（llm/fallback）与告警。 */
   promptDebugCard() {
@@ -496,7 +614,11 @@ export class GenerateView {
       rows.push(["LoRA/角色匹配", dbg.matches.map((m) => `${m.kind}:${m.value}`).join("、")]);
     }
     if (Array.isArray(dbg.loras) && dbg.loras.length) {
-      rows.push(["应用 LoRA", dbg.loras.map((l) => `${l.name}${l.strength != null ? ` @${Number(l.strength).toFixed(2)}` : ""}`).join("、")]);
+      rows.push(["应用 LoRA", dbg.loras.map((l) => {
+        const model = l.strength_model ?? l.strength;
+        const clip = l.strength_clip ?? model;
+        return `${l.name}${model != null ? ` · 模型 ${Number(model).toFixed(2)} / CLIP ${Number(clip).toFixed(2)}` : ""}`;
+      }).join("、")]);
     }
     const autoLora = dbg.auto_lora || s.job?.meta?.auto_lora || s.result?.job?.meta?.auto_lora;
     if (autoLora) {
@@ -617,11 +739,11 @@ export class GenerateView {
     s.mode = last.mode || s.mode;
     s.workflow = last.workflow || s.workflow;
     s.seed = -1;
-    const strength = Number(item.strength_model);
     s.loras.clear();
     s.loras.set(name, {
+      ...item,
       label: item.character || name,
-      strength: Number.isFinite(strength) && strength > 0 && strength <= 1.5 ? strength : .75,
+      ...this.loraStrengthPayload({ ...item, name }),
     });
     s.autoLoraMatches = [];
     s.autoLoraPreviewReady = false;
@@ -650,7 +772,6 @@ export class GenerateView {
       const nsfw = m.nsfw ? el("span", { class: "badge warn" }, "敏感内容") : null;
       const score = Number(m.score);
       const scoreText = Number.isFinite(score) ? ` · 匹配度 ${Math.round(score * 100)}%` : "";
-      const strength = Number.isFinite(Number(m.strength_model)) ? ` · 强度 ${Number(m.strength_model).toFixed(2)}` : "";
       const meta = [m.character, m.filename].filter(Boolean).join(" · ");
       const remove = el("button", {
         class: "icon-btn auto-lora-remove", type: "button",
@@ -664,7 +785,8 @@ export class GenerateView {
             badge,
             nsfw,
           ]),
-          meta ? el("div", { class: "text-xs text-muted" }, esc(meta + scoreText + strength)) : null,
+          meta ? el("div", { class: "text-xs text-muted" }, esc(meta + scoreText)) : null,
+          this.loraStrengthControls(m),
         ]),
         remove,
       ]);
@@ -708,8 +830,9 @@ export class GenerateView {
     s.autoLoraMatches = [];
     this._autoPreviewContext = null;
     const context = this.autoLoraContext();
-    s.autoLoraPreviewDirty = !!context.prompt && !s.loras.size && !!(s.job || s.submitting || !this.active);
-    if (!context.prompt || s.loras.size || s.job || s.submitting || !this.active) {
+    const canPreview = !!context.prompt && Array.from(context.prompt).length <= LORA_SOURCE_PROMPT_LIMIT;
+    s.autoLoraPreviewDirty = canPreview && !s.loras.size && !!(s.job || s.submitting || !this.active);
+    if (!canPreview || s.loras.size || s.job || s.submitting || !this.active) {
       this.refreshAutoLoraPanel();
       return;
     }
@@ -742,7 +865,9 @@ export class GenerateView {
     let ready = false;
     try {
       const prompt = Array.from(pending.prompt.replace(/\s+/g, " ")).slice(0, LORA_MATCH_PROMPT_LIMIT).join("");
-      const result = await api.loraMatchPreview({ prompt, family: pending.family }, { signal: controller.signal });
+      const result = await api.loraMatchPreview({
+        prompt, source_prompt: pending.prompt, family: pending.family,
+      }, { signal: controller.signal });
       if (pending.seq !== s._autoPreviewSeq || !this.root?.isConnected || !this.sameAutoLoraContext(pending)) return;
       s.autoLoraPreviewReady = true;
       s.autoLoraMatches = Array.isArray(result?.matches) ? result.matches : [];
@@ -796,20 +921,68 @@ export class GenerateView {
     const s = this.state;
     const last = s.lastParams;
     if (!last) return;
+    this.restoreGenerationParams(last);
+    const prompt = $("#g-prompt", this.root);
+    prompt?.focus();
+    prompt?.setSelectionRange?.(s.params.prompt.length, s.params.prompt.length);
+    toast("已恢复上次提示词与 LoRA 强度，修改后点击「开始生成」", "info");
+  }
+
+  consumeHistoryReplay() {
+    const replay = store.get("generationReplay");
+    if (!replay) return false;
+    store.set("generationReplay", null);
+    this.restoreGenerationParams(replay);
+    return true;
+  }
+
+  restoreGenerationParams(last) {
+    const s = this.state;
+    this.cancelAutoLoraPreview();
     s.params = s.params || {};
     s.params.prompt = last.prompt || "";
     s.params.negative = last.negative_prompt || "";
+    s.params.width = last.width || s.params.width;
+    s.params.height = last.height || s.params.height;
+    s.family = last.family || s.family;
+    s.mode = last.mode || "txt2img";
+    s.workflow = last.workflow || s.workflow;
     s.seed = -1;
-    const prompt = $("#g-prompt", this.root);
-    if (prompt) prompt.value = s.params.prompt;
-    const neg = $("#g-neg", this.root);
-    if (neg) neg.value = s.params.negative;
-    const seed = $("#g-seed", this.root);
-    if (seed) seed.value = "-1";
-    this.scheduleAutoLoraPreview();
-    prompt?.focus();
-    prompt?.setSelectionRange?.(s.params.prompt.length, s.params.prompt.length);
-    toast("已恢复上次提示词，修改后点击「开始生成」", "info");
+    s.loras.clear();
+    for (const item of (last.loras || []).slice(0, 3)) {
+      const id = item.id || item.name || item.filename;
+      if (!id) continue;
+      const value = this.loraStrengthDefaults(item);
+      value.linked = value.strength_model === value.strength_clip;
+      this.loraStrengths.set(this.loraStrengthKey({ ...item, id }), value);
+      s.loras.set(id, { ...item, label: item.label || item.name || id });
+    }
+    s.autoLoraMatches = (last.auto_lora_confirmations || []).map((item) => {
+      const value = this.loraStrengthDefaults(item);
+      value.linked = value.strength_model === value.strength_clip;
+      this.loraStrengths.set(this.loraStrengthKey(item), value);
+      return { ...item };
+    });
+    s.autoLoraPreviewReady = !s.loras.size && Array.isArray(last.auto_lora_confirmations);
+    s.autoLoraPreviewDirty = false;
+    this._autoPreviewContext = s.autoLoraPreviewReady ? { ...this.autoLoraContext(), seq: s._autoPreviewSeq } : null;
+    this.syncWorkflow();
+    this.render();
+    if (!s.loras.size && !s.autoLoraPreviewReady) this.scheduleAutoLoraPreview();
+  }
+
+  promptAiWarning() {
+    const provider = store.get("settings")?.ai_provider || {};
+    const configured = provider.enabled && provider.base_url?.trim() && provider.model?.trim();
+    const chinese = /[\u3400-\u9fff]/u.test(this.state.params?.prompt || "");
+    return el("div", { id: "g-prompt-ai-warning", class: "prompt-ai-warning", hidden: !chinese || !!configured }, [
+      el("span", {}, "未配置提示词 AI，中文描述可能效果不佳，建议配置或改用英文标签"),
+      el("a", { href: "#/settings" }, "去配置"),
+    ]);
+  }
+
+  refreshPromptAiWarning() {
+    $("#g-prompt-ai-warning", this.root)?.replaceWith(this.promptAiWarning());
   }
 
   /* ============ 右栏：参数 ============ */
@@ -833,6 +1006,7 @@ export class GenerateView {
         el("div", { class: "field" }, [
           el("label", { for: "g-prompt" }, "提示词"),
           el("textarea", { id: "g-prompt", class: "textarea", rows: 5, placeholder: "描述你想生成的画面…" }, p.prompt || ""),
+          this.promptAiWarning(),
         ]),
         el("div", { class: "field" }, [
           el("label", { for: "g-neg" }, "负面提示词"),
@@ -990,6 +1164,7 @@ export class GenerateView {
     g("g-prompt")?.addEventListener("input", (e) => {
       s.params = s.params || {};
       s.params.prompt = e.target.value;
+      this.refreshPromptAiWarning();
       this.scheduleAutoLoraPreview();
     });
     g("g-neg")?.addEventListener("input", (e) => { s.params = s.params || {}; s.params.negative = e.target.value; });
@@ -1127,6 +1302,7 @@ export class GenerateView {
       return;
     }
     const previewReady = s.autoLoraPreviewReady && !s.autoLoraBusy
+      && Array.from((p.prompt || "").trim()).length <= LORA_SOURCE_PROMPT_LIMIT
       && this.sameAutoLoraContext(this._autoPreviewContext)
       && this._autoPreviewContext.seq === s._autoPreviewSeq;
     this.cancelAutoLoraPreview();
@@ -1140,7 +1316,7 @@ export class GenerateView {
       height: p.height || 1216,
       family: s.family,
       workflow: s.workflow || null,
-      loras: [...s.loras.entries()].map(([id, v]) => ({ id, strength: v.strength })),
+      loras: [...s.loras.entries()].map(([id, value]) => ({ id, ...this.loraStrengthPayload({ ...value, id }) })),
       ref_image: s.refImage ? { url: s.refImage.url } : null,
     };
     // 只有预览请求已成功完成时才发送确认数组。请求仍在进行或失败时省略
@@ -1148,11 +1324,7 @@ export class GenerateView {
     if (previewReady) {
       payload.auto_lora_confirmations = s.autoLoraMatches.map((m) => ({
         name: m.name || m.key || m.filename,
-        // 只传真实的档案强度；缺省交给后端按 profile/族默认处理，
-        // 绝不能把匹配分数（>90）当强度传。
-        strength: Number.isFinite(Number(m.strength_model)) && Number(m.strength_model) > 0 && Number(m.strength_model) <= 1.5
-          ? Number(m.strength_model)
-          : undefined,
+        ...this.loraStrengthPayload(m),
       }));
     }
     if (s.workflowOverrides) {
@@ -1173,6 +1345,8 @@ export class GenerateView {
       mode: payload.mode,
       family: payload.family,
       workflow: payload.workflow,
+      loras: payload.loras.map((item) => ({ ...item })),
+      ...(payload.auto_lora_confirmations ? { auto_lora_confirmations: payload.auto_lora_confirmations.map((item) => ({ ...item })) } : {}),
     };
     // 保证 -1 随机时后端回传真实种子
     const btn = $("#g-submit", this.root);
@@ -1259,6 +1433,7 @@ export class GenerateView {
         const dbg = this.promptDebugCard();
         if (dbg) (area.querySelector(".canvas-scroll") || area).after(dbg);
       }
+      area.querySelector("#g-prompt-warnings")?.replaceWith(this.promptWarningsPanel());
     }
     // 队列计数与左栏/提交栏实时状态
     store.setJobTally(job.queue_position != null ? job.queue_position : 0, job.status === "running" ? 1 : 0);
@@ -1272,6 +1447,15 @@ export class GenerateView {
     store.setJobTally(0, 0);
     store.set("historyDirty", true); // 历史数据已变化，历史页下次进入时重新拉取
     if (job.status === "completed" && job.image) {
+      const actual = job.meta?.loras ?? job.meta?.prompt_debug?.loras ?? job.meta?.auto_lora?.loras;
+      if (Array.isArray(actual) && s.lastParams) {
+        const values = actual.map((item) => ({ ...item, id: item.id || item.name, name: item.name || item.id }));
+        if (s.lastParams.loras?.length) {
+          s.lastParams.loras = values;
+        } else {
+          s.lastParams.auto_lora_confirmations = values;
+        }
+      }
       s.result = { job, url: job.image.url };
       s.seed = job.seed ?? s.seed;
       this.render();

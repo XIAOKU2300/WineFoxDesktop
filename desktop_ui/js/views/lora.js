@@ -1342,6 +1342,10 @@ export class LoraLibraryView {
   editDialog(item) {
     if (!item) return;
     const asList = (v) => Array.isArray(v) ? v : v ? [v] : [];
+    const defaultStrength = (value, fallback = .75) => Number.isFinite(Number(value))
+      && Number(value) > 0 && Number(value) <= 1.5 ? Number(value) : fallback;
+    const strengthModel = defaultStrength(item.strength_model ?? item.strength);
+    const strengthClip = defaultStrength(item.strength_clip, strengthModel);
     const overlay = el("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-labelledby": "le-title", "aria-describedby": "le-desc" });
     overlay.append(el("div", { class: "modal" }, [
       el("div", { class: "modal-head" }, [el("h3", { id: "le-title" }, esc(`编辑 ${item.name || "LoRA"}`)), el("button", { class: "icon-btn", type: "button", "aria-label": "关闭" }, [ic("x")])]),
@@ -1366,6 +1370,19 @@ export class LoraLibraryView {
             el("span", { class: "hint" }, "训练标签中的候选词，采用并保存后才会自动加入提示词：" + item.trigger_candidates.join(", ")),
             el("button", { class: "btn btn-sm", type: "button", id: "le-use-suggested" }, "采用建议触发词"),
           ]) : null,
+        ]),
+        el("fieldset", { class: "lora-default-strengths" }, [
+          el("legend", {}, "默认强度"),
+          el("div", { class: "form-row" }, [
+            el("div", { class: "field" }, [
+              el("label", { for: "le-strength-model" }, "模型强度"),
+              el("input", { id: "le-strength-model", class: "input", type: "number", min: "0.05", max: "1.5", step: "0.05", value: strengthModel }),
+            ]),
+            el("div", { class: "field" }, [
+              el("label", { for: "le-strength-clip" }, "CLIP 强度"),
+              el("input", { id: "le-strength-clip", class: "input", type: "number", min: "0.05", max: "1.5", step: "0.05", value: strengthClip }),
+            ]),
+          ]),
         ]),
         el("label", { class: "check" }, [
           el("input", { type: "checkbox", id: "le-disabled", checked: !!item.disabled }),
@@ -1415,6 +1432,12 @@ export class LoraLibraryView {
     $("#le-save", overlay)?.addEventListener("click", async () => {
       const save = $("#le-save", overlay);
       if (save?.disabled) return;
+      const strengthModel = Number($("#le-strength-model", overlay).value);
+      const strengthClip = Number($("#le-strength-clip", overlay).value);
+      if (![strengthModel, strengthClip].every((value) => Number.isFinite(value) && value > 0 && value <= 1.5)) {
+        toast("默认强度需大于 0 且不超过 1.5", "warn");
+        return;
+      }
       // The backend owns delimiter/attention parsing, including weighted tags
       // containing commas. Keep the submitted field intact until then.
       const split = (v) => String(v).trim() ? [String(v).trim()] : [];
@@ -1423,10 +1446,13 @@ export class LoraLibraryView {
         role: ($("#le-role", overlay).value || "").trim(),
         triggers: split($("#le-triggers", overlay).value),
         disabled: !!$("#le-disabled", overlay).checked,
+        strength_model: strengthModel,
+        strength_clip: strengthClip,
       };
       if (save) { save.disabled = true; save.textContent = "保存中…"; }
       try {
         await api.loraLibraryUpdate(item.id, patch);
+        store.set("catalog", null);
         close();
         toast("已保存", "ok");
         void this.load();

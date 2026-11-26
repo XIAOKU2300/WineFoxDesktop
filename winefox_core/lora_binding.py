@@ -34,16 +34,25 @@ class LoraNameIndex:
                 self.exact[key].add(str(name).replace("\\", "/"))
                 self.legacy[_legacy_key(name)].add(str(name).replace("\\", "/"))
 
-    def resolve(self, name: Any) -> str | None:
+    def resolve(self, name: Any, *, allow_legacy_target: bool = False) -> str | None:
         key = lora_path_key(name)
         if not key:
             return None
-        choices = self.exact.get(key) or self.legacy.get(_legacy_key(key), set())
+        choices = self._choices(key, allow_legacy_target=allow_legacy_target)
         return next(iter(choices)) if len(choices) == 1 else None
 
     def ambiguous(self, name: Any) -> bool:
         key = lora_path_key(name)
-        return bool(key) and len(self.exact.get(key) or self.legacy.get(_legacy_key(key), set())) > 1
+        return bool(key) and len(self._choices(key)) > 1
+
+    def _choices(self, key: str, *, allow_legacy_target: bool = False) -> set[str]:
+        exact = self.exact.get(key)
+        if exact:
+            return exact
+        choices = self.legacy.get(_legacy_key(key), set())
+        if "/" in key:
+            return {name for name in choices if "/" not in lora_path_key(name)} if allow_legacy_target else set()
+        return choices
 
 
 def lora_is_excluded(name: str, excluded: Iterable[str]) -> bool:

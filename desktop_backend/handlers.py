@@ -430,6 +430,13 @@ async def handle_lora_library_update(request: web.Request) -> web.Response:
         raise ValidationError("role 必须是字符串")
     if disabled is not None and not isinstance(disabled, bool):
         raise ValidationError("disabled 必须是布尔值")
+    strengths = {}
+    for name in ("strength_model", "strength_clip"):
+        if name in body:
+            value = body[name]
+            if type(value) not in (int, float) or not 0 < value <= 1.5 or not math.isfinite(value):
+                raise ValidationError("LoRA 默认强度必须大于 0 且不超过 1.5")
+            strengths[name] = float(value)
     return _json(
         engine.lora_library_update(
             _library_id(request),
@@ -437,6 +444,7 @@ async def handle_lora_library_update(request: web.Request) -> web.Response:
             role=role,
             triggers=triggers,
             disabled=disabled,
+            **strengths,
         )
     )
 
@@ -481,6 +489,15 @@ async def handle_lora_library_match_preview(request: web.Request) -> web.Respons
         raise ValidationError("提示词长度必须为 1-2000 个字符")
     if family not in {"anima", "illustrious"}:
         raise ValidationError("模型族必须是 anima 或 illustrious")
+    source_options = {}
+    if "source_prompt" in body:
+        source_prompt = body["source_prompt"]
+        if not isinstance(source_prompt, str) or not source_prompt.strip() or len(source_prompt) > 4000:
+            raise ValidationError("原始提示词长度必须为 1-4000 个字符")
+        expected = re.sub(r"\s+", " ", source_prompt.strip())[:2000].strip()
+        if re.sub(r"\s+", " ", prompt) != expected:
+            raise ValidationError("匹配提示词必须与原始提示词一致")
+        source_options["source_prompt"] = source_prompt
     limit = 8
     raw_limit = body.get("limit")
     if raw_limit is not None:
@@ -488,7 +505,9 @@ async def handle_lora_library_match_preview(request: web.Request) -> web.Respons
             limit = int(raw_limit)
         except (TypeError, ValueError) as exc:
             raise ValidationError("limit 必须是整数") from exc
-    return _json(await engine.lora_library_match_preview(prompt, family=family, limit=max(1, min(limit, 20))))
+    return _json(await engine.lora_library_match_preview(
+        prompt, family=family, limit=max(1, min(limit, 20)), **source_options,
+    ))
 
 
 async def handle_lora_library_scan_local(request: web.Request) -> web.Response:
