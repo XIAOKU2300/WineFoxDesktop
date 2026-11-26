@@ -1541,6 +1541,11 @@ html[data-motion="reduce"] .quickdraw-view .qd-progress i { transition: none; }
 .character-source-list .text-success { color: var(--success); }
 .character-source-list .text-danger { color: var(--danger); }
 #s-character-status .btn { margin-inline-start: var(--sp-2); }
+.setup-runtime-log {
+  margin: var(--sp-3) 0 0; padding: var(--sp-3); max-height: 16rem; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-xs);
+}
 
 /* 密钥状态行 */
 .secret-row {

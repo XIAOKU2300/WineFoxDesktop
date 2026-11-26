@@ -21,6 +21,9 @@ import os
 import re
 import secrets
 import shutil
+import signal
+import subprocess
+import threading
 import time
 import zipfile
 from collections import deque
@@ -46,6 +49,8 @@ _PROGRESS_THROTTLE = 0.5
 _MULTICONN_THRESHOLD = 32 * 1024 * 1024
 _MULTICONN_SLICES = 4
 _SPEED_WINDOW = 6.0
+_RUNTIME_IDLE_TIMEOUT = 120.0
+_PROCESS_OUTPUT_LIMIT = 64 * 1024
 
 #: Job lifecycle states.
 JOB_PENDING = "pending"
@@ -113,6 +118,8 @@ class SetupJob:
     rollback_entries: list[RollbackEntry] = field(default_factory=list)
     work_dir: Path | None = None
     cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    runtime_message: str = ""
+    runtime_log: deque[str] = field(default_factory=lambda: deque(maxlen=100))
     _progress_at: float = 0.0
     _event_cb: Any = None
     _subscribers: set = field(default_factory=set)
@@ -148,6 +155,15 @@ class SetupJob:
             self._progress_at = now
             self.emit(type_, **payload)
 
+    def runtime_progress(self, stage: str, message: str, *, output: str = "") -> None:
+        self.runtime_message = message
+        if output:
+            self.runtime_log.append(output)
+            self.emit_throttled("runtime_progress", stage=stage, message=message)
+        else:
+            self.runtime_log.append(message)
+            self.emit("runtime_progress", stage=stage, message=message)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "id": self.id,
@@ -155,36 +171,135 @@ class SetupJob:
             "status": self.status,
             "error_code": self.error_code,
             "error_message": self.error_message,
+            "runtime_message": self.runtime_message,
+            "runtime_log": list(self.runtime_log),
             "steps": [s.to_dict() for s in self.steps],
         }
+
+
+async def _wait_with_progress(
+    task, *, cancelled, idle_timeout, last_progress, label, code, deadline=None,
+):
+    cancel_wait = asyncio.create_task(cancelled.wait()) if cancelled is not None else None
+    watched = {task, cancel_wait} if cancel_wait is not None else {task}
+    try:
+        while True:
+            if cancelled is not None and cancelled.is_set():
+                raise SetupError(SetupErrorCode.CANCELLED, "已取消")
+            if task.done():
+                return task.result()
+            now = time.monotonic()
+            idle_remaining = idle_timeout - (now - last_progress())
+            if idle_remaining <= 0:
+                raise SetupError(code, label)
+            remaining = min(idle_remaining, deadline - now) if deadline is not None else idle_remaining
+            if remaining <= 0:
+                raise SetupError(code, "Python 运行超过总时限")
+            await asyncio.wait(watched, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        if cancel_wait is not None:
+            cancel_wait.cancel()
+            await asyncio.gather(cancel_wait, return_exceptions=True)
+
+
+async def _terminate_python_tree(proc) -> None:
+    if os.name == "nt":
+        if proc.returncode is not None:
+            return
+        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                str(taskkill), "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            try:
+                await asyncio.wait_for(killer.wait(), 8)
+            except asyncio.TimeoutError:
+                killer.kill()
+                await killer.wait()
+        except (OSError, ProcessLookupError):
+            pass
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 class PythonRunner:
     """Runs the target ComfyUI python for pip installs (async subprocess)."""
 
-    def __init__(self, executable: str, *, timeout: float = 900.0) -> None:
+    def __init__(
+        self, executable: str, *, timeout: float | None = 900.0,
+        idle_timeout: float = _RUNTIME_IDLE_TIMEOUT, label: str = "运行 Python",
+        cancelled: asyncio.Event | None = None, on_output=None,
+    ) -> None:
         self.executable = executable
         self.timeout = timeout
+        self.idle_timeout = idle_timeout
+        self.label = label
+        self.cancelled = cancelled
+        self.on_output = on_output
 
     async def run(self, *args: str) -> tuple[int, str, str]:
+        if self.cancelled is not None and self.cancelled.is_set():
+            raise SetupError(SetupErrorCode.CANCELLED, "已取消")
+        process_options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         try:
             proc = await asyncio.create_subprocess_exec(
-                self.executable,
-                *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                self.executable, "-u", *args, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, **process_options,
             )
-        except OSError as exc:
-            raise SetupError(SetupErrorCode.PIP_FAILED, f"无法启动 Python: {exc}") from exc
+        except OSError:
+            raise SetupError(SetupErrorCode.PIP_FAILED, f"{self.label}失败，无法启动 Python") from None
+
+        started = last_output = time.monotonic()
+
+        async def read(reader):
+            nonlocal last_output
+            output = bytearray()
+            pending = b""
+            while chunk := await reader.read(4096):
+                last_output = time.monotonic()
+                output.extend(chunk)
+                if len(output) > _PROCESS_OUTPUT_LIMIT:
+                    del output[:-_PROCESS_OUTPUT_LIMIT]
+                if self.on_output:
+                    *lines, pending = re.split(rb"[\r\n]", pending + chunk)
+                    pending = pending[-4096:]
+                    for line in lines:
+                        if line.strip():
+                            self.on_output(_sanitize_error_text(line.decode("utf-8", "replace").strip()))
+            if pending.strip() and self.on_output:
+                self.on_output(_sanitize_error_text(pending.decode("utf-8", "replace").strip()))
+            return output.decode("utf-8", "replace")
+
+        async def collect():
+            stdout, stderr = await asyncio.gather(read(proc.stdout), read(proc.stderr))
+            return await proc.wait(), stdout, stderr
+
+        task = asyncio.create_task(collect())
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), self.timeout)
-        except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            raise SetupError(SetupErrorCode.PIP_FAILED, f"pip 运行超时 ({self.timeout}s)") from None
-        return proc.returncode or 0, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+            return await _wait_with_progress(
+                task, cancelled=self.cancelled, idle_timeout=self.idle_timeout,
+                last_progress=lambda: last_output,
+                label=f"{self.label}停滞（{self.idle_timeout:g} 秒无输出）", code=SetupErrorCode.PIP_FAILED,
+                deadline=started + self.timeout if self.timeout is not None else None,
+            )
+        finally:
+            if not task.done():
+                await _terminate_python_tree(proc)
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), 4)
+                except asyncio.TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def probe_version(self) -> tuple[int, int]:
         code, out, _ = await self.run("-c", "import sys; print('%d.%d' % (sys.version_info[0], sys.version_info[1]))")
@@ -192,7 +307,7 @@ class PythonRunner:
             raise SetupError(SetupErrorCode.PYTHON_UNSUPPORTED, "无法读取 Python 版本")
         parts = out.strip().split(".")
         if len(parts) < 2:
-            raise SetupError(SetupErrorCode.PYTHON_UNSUPPORTED, f"无法解析 Python 版本: {out!r}")
+            raise SetupError(SetupErrorCode.PYTHON_UNSUPPORTED, "无法解析 Python 版本")
         return int(parts[0]), int(parts[1])
 
     async def pip_install(
@@ -211,7 +326,7 @@ class PythonRunner:
             args += packages
         code, out, err = await self.run(*args)
         if code != 0:
-            detail = (err or out).strip()[:500]
+            detail = _sanitize_error_text((err or out).strip())
             raise SetupError(SetupErrorCode.PIP_FAILED, f"pip 安装失败: {detail}")
 
 
@@ -221,8 +336,15 @@ def _sanitize_error_text(value: str) -> str:
     盘符前是字母/数字时不是盘符（如 ``http://`` 里的 ``p:/``），必须排除，
     否则 URL 会被截成 ``htt[path]``。
     """
-    pattern = r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n,;\"']*|\\\\[^\r\n,;\"']*"
-    return re.sub(pattern, lambda m: Path(m.group(0)).name or "[path]", value)[:500]
+    lines = []
+    for line in value.splitlines():
+        if re.search(r"(?i)\b(?:token|authorization|bearer|cookie|password|api[_ -]?key|private[_ -]?key|secret)\b", line):
+            lines.append("[已隐藏凭据相关输出]")
+            continue
+        line = re.sub(r"https?://[^\s'\"<>]+", "[URL]", line, flags=re.IGNORECASE)
+        pattern = r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n,;\"']*|\\\\[^\r\n,;\"']*"
+        lines.append(re.sub(pattern, "[本机路径]", line))
+    return "\n".join(lines)[-500:]
 
 
 class _SpeedTracker:
@@ -308,6 +430,7 @@ class SetupExecutor:
         self._session = session
         self._url_rewriter = url_rewriter  # test-only hook, never wired in prod
         self._job_counter = 0
+        self.runtime_idle_timeout = _RUNTIME_IDLE_TIMEOUT
         #: 镜像优选主机列表（manager 维护），_ordered_sources 按此排序。
         self.preferred_hosts: list[str] = []
 
@@ -393,13 +516,19 @@ class SetupExecutor:
                 state.error_code = exc.code
                 state.error_message = exc.message
                 job.error_code = job.error_code or exc.code
+                job.error_message = job.error_message or exc.message
                 job.emit("step_failed", step=state.index, code=exc.code, message=exc.message)
+                if job.profile.split(":")[-1] == "bootstrap" and state.kind in {"comfyui", "python_runtime", "requirements"}:
+                    break
             except Exception as exc:  # pragma: no cover - defensive
                 state.status = "failed"
                 state.error_code = SetupErrorCode.INTERNAL
                 state.error_message = _sanitize_error_text(str(exc))
                 job.error_code = SetupErrorCode.INTERNAL
+                job.error_message = job.error_message or state.error_message
                 job.emit("step_failed", step=state.index, code=SetupErrorCode.INTERNAL, message=state.error_message)
+                if job.profile.split(":")[-1] == "bootstrap" and state.kind in {"comfyui", "python_runtime", "requirements"}:
+                    break
         if job.status == JOB_RUNNING:
             if job.error_code:
                 job.status = JOB_FAILED
@@ -508,7 +637,7 @@ class SetupExecutor:
     # ------------------------------------------------------------- runtime bootstrap
 
     async def _download_runtime_file(self, job: SetupJob, sources, dest: Path, label: str) -> None:
-        """复用模型下载管线（多连接/断点/校验）下载运行时组件。"""
+        """Download a runtime component with a per-read timeout and cancellable waits."""
         spec = ModelSpec(
             id=label,
             name=dest.name,
@@ -519,21 +648,41 @@ class SetupExecutor:
             sources=tuple(sources),
             group="runtime",
         )
-        part = dest.with_name(dest.name + ".part")
         last_error = None
-        for source in self._ordered_sources(spec):
+        for index, source in enumerate(self._ordered_sources(spec)):
             if source.host not in self.manifest.bridge.allowed_hosts:
                 continue
             url = await self._resolve_url(source.url)
+            job.emit("item_started", kind="runtime", id=label)
+            job.runtime_progress(label, f"正在下载 {label}（{source.host}）")
+            timeout = aiohttp.ClientTimeout(
+                total=None, connect=min(30, self.runtime_idle_timeout), sock_read=self.runtime_idle_timeout,
+            )
+            transfer = asyncio.create_task(self._download_file(
+                job, url, dest, timeout=timeout, item_id=label, part_suffix=".part" if index == 0 else f".{index}.part",
+            ))
+            cancel_wait = asyncio.create_task(job.cancel_requested.wait())
             try:
-                await self._download_to_part(job, url, part, spec)
+                await asyncio.wait({transfer, cancel_wait}, return_when=asyncio.FIRST_COMPLETED)
+                if job.cancel_requested.is_set():
+                    raise SetupError(SetupErrorCode.CANCELLED, "已取消")
+                await transfer
+            except asyncio.TimeoutError:
+                last_error = SetupError(
+                    SetupErrorCode.NETWORK_UNREACHABLE,
+                    f"{label} 下载停滞（{self.runtime_idle_timeout:g} 秒无响应，来源 {source.host}）",
+                )
+                continue
             except SetupError as exc:
                 last_error = exc
                 if exc.code == SetupErrorCode.CANCELLED:
                     raise
                 continue
-            self._snapshot(job, dest)
-            await asyncio.to_thread(os.replace, part, dest)
+            finally:
+                cancel_wait.cancel()
+                transfer.cancel()
+                await asyncio.gather(transfer, cancel_wait, return_exceptions=True)
+            job.emit("item_finished", kind="runtime", id=label)
             return
         raise last_error or SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"{label} 无可用来源")
 
@@ -575,9 +724,10 @@ class SetupExecutor:
         if job.work_dir is None:
             raise SetupError(SetupErrorCode.INTERNAL, "job 缺少工作目录")
 
+        job.runtime_progress("probe_python", "正在检查已有 Python 和 pip")
         probe = resolve_python_executable(job.root, self.manifest.python)
         if probe.found and probe.executable:
-            runner = PythonRunner(probe.executable)
+            runner = self._runtime_python_runner(job, probe.executable, "检查已有 Python 和 pip")
             try:
                 major, minor = await runner.probe_version()
                 min_major, min_minor = self.manifest.python.min_version
@@ -586,29 +736,47 @@ class SetupExecutor:
                     if code == 0:
                         job.emit("runtime_skipped", component="python", reason=f"检测到 Python {major}.{minor}")
                         return
-            except SetupError:
-                pass
+            except SetupError as exc:
+                if exc.code == SetupErrorCode.CANCELLED:
+                    raise
 
         target_dir = job.root.parent / embed.install_dir
-        if (target_dir / "python.exe").is_file():
-            job.emit("runtime_skipped", component="python", reason="python_embeded 已存在")
-            return
-        if target_dir.exists() and any(target_dir.iterdir()):
-            raise SetupError(SetupErrorCode.ROOT_INVALID, f"{embed.install_dir} 目录非空，拒绝覆盖")
-
         staging = job.work_dir / "python"
         staging.mkdir(parents=True, exist_ok=True)
-        zip_path = staging / f"python-{embed.version}-embed.zip"
-        await self._download_runtime_file(job, embed.sources, zip_path, "python_embed.zip")
-        extracted = staging / "extract"
-        if extracted.exists():
-            await asyncio.to_thread(shutil.rmtree, extracted)
-        await asyncio.to_thread(self._extract_zip_safe, zip_path, extracted)
-        await asyncio.to_thread(shutil.copytree, str(extracted), str(target_dir))
-
-        await asyncio.to_thread(self._enable_embed_site, target_dir, embed.version)
-
-        python_exe = target_dir / "python.exe"
+        marker_name = ".winefox-python-bootstrap"
+        python_path = target_dir / "python.exe"
+        marker = target_dir / marker_name
+        if target_dir.exists() or target_dir.is_symlink():
+            owned = (
+                not target_dir.is_symlink() and not marker.is_symlink() and marker.is_file()
+                and marker.stat().st_size == len(embed.version)
+                and marker.read_text(encoding="ascii") == embed.version
+                and python_path.is_file() and not python_path.is_symlink()
+            )
+            if not owned:
+                raise SetupError(
+                    SetupErrorCode.ROOT_INVALID,
+                    f"{embed.install_dir} 已存在，但没有验证通过的 Python 和 pip。请选择新的安装位置或检查现有目录。",
+                )
+            job.runtime_progress("resume_python", "继续初始化已解压的 Python")
+        else:
+            zip_path = staging / f"python-{embed.version}-embed.zip"
+            await self._download_runtime_file(job, embed.sources, zip_path, "python_embed.zip")
+            extracted = target_dir.with_name(f".winefox-python-{secrets.token_hex(8)}")
+            await self._runtime_files(job, "正在解压 Python 运行时", lambda progress: self._extract_zip_safe(
+                zip_path, extracted, progress=progress,
+            ))
+            await self._runtime_files(job, "正在配置 Python 环境", lambda _progress: self._enable_embed_site(
+                extracted, embed.version,
+            ))
+            with (extracted / marker_name).open("x", encoding="ascii") as ownership:
+                ownership.write(embed.version)
+            self._probe_cancel_check(job)
+            if target_dir.exists() or target_dir.is_symlink():
+                raise SetupError(SetupErrorCode.ROOT_INVALID, f"{embed.install_dir} 已出现，请重新选择安装位置。")
+            # pip's Windows launchers embed this interpreter's absolute path.
+            await asyncio.to_thread(extracted.rename, target_dir)
+        python_exe = str(python_path)
         get_pip = staging / "get-pip.py"
         if embed.get_pip_url:
             host = urlsplit(embed.get_pip_url).hostname or ""
@@ -616,29 +784,66 @@ class SetupExecutor:
                 pip_source = ModelSource(host=host, url=embed.get_pip_url)
                 await self._download_runtime_file(job, [pip_source], get_pip, "get-pip.py")
                 last_error = None
-                for index_url in runtime.pip_index_urls:
-                    runner = PythonRunner(str(python_exe), timeout=600.0)
+                indexes = sorted(runtime.pip_index_urls, key=lambda url: urlsplit(url).hostname not in self.preferred_hosts)
+                for index_url in indexes:
+                    label = f"正在安装 pip（{urlsplit(index_url).hostname}）"
+                    job.runtime_progress("pip", label)
+                    runner = self._runtime_python_runner(job, python_exe, label)
                     try:
                         code, out, err = await runner.run(
-                            str(get_pip), "--no-warn-script-location", "--index-url", index_url
+                            str(get_pip), "--no-warn-script-location", "--index-url", index_url,
                         )
                         if code == 0:
                             last_error = None
                             break
                         last_error = SetupError(
                             SetupErrorCode.PIP_FAILED,
-                            f"get-pip 失败 (index {index_url}): {(err or out).strip()[:200]}",
+                            f"{label}失败，退出码 {code}。{_sanitize_error_text((err or out).strip())[-200:]}",
                         )
                     except SetupError as exc:
+                        if exc.code == SetupErrorCode.CANCELLED:
+                            raise
                         last_error = exc
                 if last_error is not None:
                     raise last_error
 
-        runner = PythonRunner(str(python_exe))
+        job.runtime_progress("verify_pip", "正在验证 Python 和 pip")
+        runner = self._runtime_python_runner(job, python_exe, "验证 pip")
         code, _out, _err = await runner.run("-m", "pip", "--version")
         if code != 0:
             raise SetupError(SetupErrorCode.PIP_FAILED, "pip 引导后仍不可用")
         job.emit("runtime_installed", component="python", version=embed.version)
+
+    def _runtime_python_runner(self, job: SetupJob, executable: str, label: str) -> PythonRunner:
+        return PythonRunner(
+            executable, timeout=None, idle_timeout=self.runtime_idle_timeout,
+            label=label, cancelled=job.cancel_requested,
+            on_output=lambda line: job.runtime_progress("python_output", f"{label} · {line}", output=line),
+        )
+
+    async def _runtime_files(self, job: SetupJob, label: str, operation) -> None:
+        job.runtime_progress("files", label)
+        stop = threading.Event()
+        last_progress = time.monotonic()
+
+        def progress():
+            nonlocal last_progress
+            if stop.is_set():
+                raise SetupError(SetupErrorCode.CANCELLED, "已取消")
+            last_progress = time.monotonic()
+
+        task = asyncio.create_task(asyncio.to_thread(operation, progress))
+        try:
+            await _wait_with_progress(
+                task, cancelled=job.cancel_requested, idle_timeout=self.runtime_idle_timeout,
+                last_progress=lambda: last_progress,
+                label=f"{label}停滞（{self.runtime_idle_timeout:g} 秒无磁盘进展）", code=SetupErrorCode.INTERNAL,
+            )
+        finally:
+            stop.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     @staticmethod
     def _copytree_into(src: Path, dest: Path) -> None:
@@ -806,7 +1011,10 @@ class SetupExecutor:
                 SetupErrorCode.PYTHON_NOT_FOUND,
                 probe.error_message or "未找到 Python，无法安装依赖",
             )
-        runner = PythonRunner(probe.executable)
+        runner = PythonRunner(
+            probe.executable, idle_timeout=self.runtime_idle_timeout, cancelled=job.cancel_requested,
+            on_output=lambda line: job.runtime_progress("pip_output", f"正在安装依赖 · {line}", output=line),
+        )
         min_major, min_minor = self.manifest.python.min_version
         try:
             major, minor = await runner.probe_version()
@@ -1178,20 +1386,30 @@ class SetupExecutor:
                     await runner.pip_install([], requirements=cleaned)
         job.emit("node_installed", id=node.id, ref=node.ref[:12])
 
-    async def _download_file(self, job: SetupJob, url: str, dest: Path) -> None:
+    async def _download_file(
+        self, job: SetupJob, url: str, dest: Path, *, timeout: aiohttp.ClientTimeout | None = None,
+        item_id: str | None = None, part_suffix: str = ".part",
+    ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + ".part")
+        part = dest.with_name(dest.name + part_suffix)
         resume_from = part.stat().st_size if part.exists() else 0
         current = url
         hops = 0
         headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
+        request_options = {"timeout": timeout} if timeout else {}
         resp = None
         while True:
             if job.cancel_requested.is_set():
                 raise SetupError(SetupErrorCode.CANCELLED, "已取消")
             try:
-                resp = await self._session_for().get(current, headers=headers, allow_redirects=False, ssl=True)
+                resp = await self._session_for().get(
+                    current, headers=headers, allow_redirects=False, ssl=True, **request_options,
+                )
+            except asyncio.TimeoutError:
+                raise
             except aiohttp.ClientError as exc:
+                if item_id:
+                    raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id} 无法连接下载来源") from None
                 raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"网络错误: {exc}") from exc
             if resp.status in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
@@ -1218,7 +1436,8 @@ class SetupExecutor:
         if resp.status not in (200, 206):
             resp.release()
             raise SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"下载失败 HTTP {resp.status}")
-        tracker = _SpeedTracker(job, dest.stem, total=total, offset=resume_from)
+        tracker = _SpeedTracker(job, item_id or dest.stem, total=total, offset=resume_from)
+        kind = "runtime" if item_id else "node"
         try:
             with open(part, mode) as fh:
                 async for chunk in resp.content.iter_chunked(_CHUNK):
@@ -1226,14 +1445,23 @@ class SetupExecutor:
                         raise SetupError(SetupErrorCode.CANCELLED, "已取消")
                     fh.write(chunk)
                     tracker.add(len(chunk))
-                    tracker.emit(kind="node", id=dest.stem)
+                    tracker.emit(kind=kind)
+            tracker.emit_final(kind=kind)
+        except asyncio.TimeoutError:
+            raise
+        except aiohttp.ClientError:
+            if item_id:
+                raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id} 下载连接中断") from None
+            raise
         finally:
             resp.release()
         await asyncio.to_thread(os.replace, part, dest)
 
-    def _extract_zip_safe(self, zip_path: Path, dest: Path) -> None:
+    def _extract_zip_safe(self, zip_path: Path, dest: Path, *, progress=None) -> None:
         with zipfile.ZipFile(zip_path) as zf:
             for info in zf.infolist():
+                if progress is not None:
+                    progress()
                 name = info.filename.replace("\\", "/")
                 if name.startswith("/") or ":" in name:
                     raise SetupError(SetupErrorCode.ARCHIVE_UNSAFE, f"压缩包含非法路径: {info.filename!r}")
@@ -1249,7 +1477,12 @@ class SetupExecutor:
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
+                    if progress is None:
+                        shutil.copyfileobj(src, out)
+                    else:
+                        while chunk := src.read(_CHUNK):
+                            progress()
+                            out.write(chunk)
 
     def _single_top_dir(self, extracted: Path) -> Path:
         if not extracted.exists():

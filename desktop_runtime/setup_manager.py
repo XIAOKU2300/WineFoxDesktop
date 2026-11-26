@@ -17,6 +17,7 @@ import shutil
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -61,8 +62,9 @@ class SetupManager:
         self._session = session
         self._scanner = Scanner(self.manifest, install_dir=install_dir)
         self._planner = Planner(self.manifest)
-        self._persisted_root: str | None = None
-        self._bg_tasks: set[asyncio.Task] = set()
+        self._selected_root: Path | None = None
+        self._root_warning = ""
+        self._root_lock = asyncio.Lock()
         self._executor = SetupExecutor(
             self.manifest,
             install_dir=install_dir,
@@ -127,6 +129,19 @@ class SetupManager:
             for source in model.sources:
                 if source.host not in sample_urls:
                     sample_urls[source.host] = source.url
+        runtime = self.manifest.runtime
+        if runtime is not None:
+            for source in runtime.comfyui_sources:
+                sample_urls.setdefault(source.host, source.url)
+            if runtime.python_embed is not None:
+                for source in runtime.python_embed.sources:
+                    sample_urls.setdefault(source.host, source.url)
+                get_pip_url = runtime.python_embed.get_pip_url
+                if get_pip_url:
+                    sample_urls.setdefault(urlsplit(get_pip_url).hostname or "", get_pip_url)
+            for index_url in runtime.pip_index_urls:
+                sample_urls.setdefault(urlsplit(index_url).hostname or "", index_url.rstrip("/") + "/pip/")
+        sample_urls = {host: url for host, url in sample_urls.items() if host in self.manifest.bridge.allowed_hosts}
         if not sample_urls:
             return {"items": [], "preferred_host": self._preferred_host}
 
@@ -134,8 +149,8 @@ class SetupManager:
             started = time.monotonic()
             try:
                 return await _probe_once(host, url)
-            except Exception as exc:  # noqa: BLE001 - 单个镜像探测失败不影响其余
-                return {"host": host, "ok": False, "error": str(exc)[:120]}
+            except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+                return {"host": host, "ok": False, "error": "连接超时" if isinstance(exc, TimeoutError) else "无法连接"}
 
         async def _probe_once(host: str, url: str) -> dict[str, Any]:
             started = time.monotonic()
@@ -207,14 +222,15 @@ class SetupManager:
     async def _scan(self, *, force: bool = False, root: Path | None = None) -> EnvironmentStatus:
         if root is not None:
             resolved = await asyncio.to_thread(validate_comfyui_root, root, install_dir=self.install_dir)
-            self._remember_root(resolved)
+            await self._remember_root(resolved)
             status = await asyncio.to_thread(self._scanner.scan, injected_roots=[resolved])
             self._cache_scan(status)
             return status
         if self._scan_cache is not None and not force:
             if time.monotonic() - self._scan_cache_at < self.scan_ttl:
                 return self._scan_cache
-        status = await asyncio.to_thread(self._scanner.scan)
+        remembered = self._remembered_root()
+        status = await asyncio.to_thread(self._scanner.scan, injected_roots=[remembered] if remembered else [])
         self._cache_scan(status)
         return status
 
@@ -222,36 +238,43 @@ class SetupManager:
         self._scan_cache = status
         self._scan_cache_at = time.monotonic()
 
-    def _remember_root(self, resolved: Path) -> None:
-        """记住用户选定/装机成功的 ComfyUI 根目录（LoRA auto 模式推导本地目录用）。"""
-        try:
-            text = str(resolved)
-        except Exception:
-            return
-        if not text.strip() or text == self._persisted_root:
-            return
-        self._persisted_root = text
-        config = getattr(self.secret_store, "patch_settings", None)
-        if config is None:
-            return
-        try:
-            task = asyncio.get_running_loop().create_task(config({"comfyui_root": text}))
-            self._bg_tasks.add(task)
-            task.add_done_callback(self._bg_tasks.discard)
-        except RuntimeError:
-            pass
-        except Exception:  # noqa: BLE001 - 记住失败不影响扫描
-            logger.debug("持久化 comfyui_root 失败（忽略）", exc_info=True)
+    def _remembered_root(self) -> Path | None:
+        if self._selected_root is not None:
+            return self._selected_root
+        snapshot = getattr(self.secret_store, "snapshot", None)
+        if not callable(snapshot):
+            return None
+        root = snapshot().get("comfyui_root")
+        return Path(root) if isinstance(root, str) and root.strip() else None
+
+    async def _remember_root(self, resolved: Path) -> None:
+        async with self._root_lock:
+            if self._selected_root == resolved and not self._root_warning:
+                return
+            self._selected_root = resolved
+            self._root_warning = ""
+            patch = getattr(self.secret_store, "patch_settings", None)
+            if patch is None:
+                return
+            try:
+                await patch({"comfyui_root": str(resolved)})
+            except Exception as exc:
+                logger.warning("Failed to remember setup root (%s)", type(exc).__name__)
+                self._root_warning = "未能保存选定目录。本次仍可使用，重启后可能需要重新选择。"
 
     async def scan(self, *, root: Path | None = None, force: bool = False) -> dict[str, Any]:
         status = await self._scan(force=force, root=root)
         data = status.to_dict()
+        if self._root_warning:
+            data["root_warning"] = self._root_warning
         data["disk"] = await self._disk_usage(status.root)
         return data
 
     async def summary(self, *, force_scan: bool = False) -> dict[str, Any]:
         status = await self._scan(force=force_scan)
         data = status.to_dict()
+        if self._root_warning:
+            data["root_warning"] = self._root_warning
         data["disk"] = await self._disk_usage(status.root)
         data["capabilities_version"] = self.manifest.manifest_version
         return data
@@ -279,11 +302,11 @@ class SetupManager:
             if root is None:
                 raise SetupError(SetupErrorCode.CONFIG_INVALID, "从零装机需要指定安装目录 (root)")
             target = await asyncio.to_thread(validate_bootstrap_root, root, install_dir=self.install_dir)
-            self._remember_root(target)
-            status = await asyncio.to_thread(
-                self._scanner.scan, injected_roots=[target] if test_root(target) else []
-            )
-            status.root = target
+            await self._remember_root(target)
+            if test_root(target):
+                status = await asyncio.to_thread(self._scanner.scan, injected_roots=[target])
+            else:
+                status = EnvironmentStatus(root=target)
         else:
             status = await self._scan()
         if retry_job_id:
@@ -322,20 +345,17 @@ class SetupManager:
 
     async def start_job(self, *, root: Path | None, plan_dict: dict[str, Any]) -> dict[str, Any]:
         profile_name = str((plan_dict or {}).get("profile") or "")
-        if profile_name == "bootstrap" and root is not None:
-            status: EnvironmentStatus | None = None
-            chosen = await asyncio.to_thread(validate_bootstrap_root, root, install_dir=self.install_dir)
-            self._remember_root(chosen)
+        selected = root if root is not None else self._remembered_root()
+        if selected is not None:
+            validator = validate_bootstrap_root if profile_name == "bootstrap" else validate_comfyui_root
+            chosen = await asyncio.to_thread(validator, selected, install_dir=self.install_dir)
+            await self._remember_root(chosen)
         else:
-            status = await self._scan()
-            chosen = status.root if root is None else None
-            if root is not None:
-                chosen = await asyncio.to_thread(validate_comfyui_root, root, install_dir=self.install_dir)
-                self._remember_root(chosen)
+            chosen = (await self._scan()).root
         if chosen is None:
             raise SetupError(
                 SetupErrorCode.ROOT_INVALID,
-                "未检测到 ComfyUI 根目录：请先在「根目录」卡片选择已有 ComfyUI 目录，或使用「从零装机」",
+                "尚未选择 ComfyUI 根目录，请选择已有 ComfyUI 目录，或使用「从零装机」。",
             )
         plan = self._reconstruct_plan(plan_dict, root=chosen)
         estimated = await self._estimate_plan_bytes(plan)
@@ -349,7 +369,10 @@ class SetupManager:
         async with self._job_lock:
             self._jobs[job.id] = job
         self._spawn(job)
-        return {"id": job.id, "profile": plan.profile, "status": job.status}
+        response = {"id": job.id, "profile": plan.profile, "status": job.status}
+        if self._root_warning:
+            response["root_warning"] = self._root_warning
+        return response
 
     def _reconstruct_plan(self, plan_dict: dict[str, Any], *, root: Path) -> Plan:
         if not isinstance(plan_dict, dict):
@@ -450,6 +473,8 @@ class SetupManager:
         failed = [s.index for s in job.steps if s.status == "failed"]
         if not failed:
             raise SetupError(SetupErrorCode.JOB_NOT_FOUND, "没有失败步骤可重试")
+        if job.profile.split(":")[-1] == "bootstrap":
+            failed.extend(s.index for s in job.steps if s.status == "pending")
         base = Plan(root=job.root, profile=job.profile, steps=job.plan_steps)
         plan = self._planner.plan_for_retry(EnvironmentStatus(root=job.root), failed, base)
         new_job = self._executor.new_job(job.root, plan.profile, plan.steps, work_dir=self.work_dir)

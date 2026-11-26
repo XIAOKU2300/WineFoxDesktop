@@ -86,7 +86,7 @@ def validate_comfyui_root(
     if not resolved.is_dir():
         raise SetupError(
             SetupErrorCode.ROOT_INVALID,
-            f"目录不存在: {resolved}",
+            "选定的 ComfyUI 目录已不存在，请重新选择。" if not resolved.exists() else "选定的位置不是目录。",
             details={"path": str(resolved)},
         )
     if is_root_drive(resolved):
@@ -104,9 +104,14 @@ def validate_comfyui_root(
             details={"path": str(resolved), "install_dir": str(_resolve(install_dir))},
         )
     if not test_root(resolved):
+        missing = []
+        if not (resolved / "models").is_dir():
+            missing.append("models 目录")
+        if not (resolved / "custom_nodes").is_dir() and not (resolved / "main.py").is_file():
+            missing.append("custom_nodes 目录或 main.py")
         raise SetupError(
             SetupErrorCode.ROOT_INVALID,
-            "该目录不是有效的 ComfyUI 根（缺少 models 目录且无 custom_nodes/main.py）",
+            f"选定的目录不是有效的 ComfyUI 根目录（缺少{'、'.join(missing)}）",
             details={"path": str(resolved)},
         )
     if check_writable:
@@ -195,23 +200,28 @@ def find_candidates(
     seen: set[Path] = set()
     found: list[Path] = []
     for base_raw in bases:
-        base = _resolve(base_raw)
-        if not base.is_dir():
+        try:
+            base = _resolve(base_raw)
+            if not base.is_dir():
+                continue
+            children = sorted(base.iterdir(), key=lambda p: p.name.casefold())
+        except (OSError, RuntimeError):
             continue
         ordered: list[Path] = [base]
         ordered.append(base / "ComfyUI")
         ordered.append(base / "ComfyUI_windows_portable" / "ComfyUI")
         ordered.append(base / _LAUNCHER_COMFYUI)
-        for child in sorted(base.iterdir(), key=lambda p: p.name.casefold()):
-            if child.is_dir():
-                ordered.append(child)
+        ordered.extend(children)
         for candidate in ordered:
-            resolved = _resolve(candidate)
-            if resolved in seen or not test_root(resolved):
-                continue
-            if is_system_dir(resolved) or is_root_drive(resolved):
-                continue
-            if install_dir is not None and is_inside(resolved, install_dir):
+            try:
+                resolved = _resolve(candidate)
+                if resolved in seen or is_system_dir(resolved) or is_root_drive(resolved):
+                    continue
+                if install_dir is not None and is_inside(resolved, install_dir):
+                    continue
+                if not test_root(resolved):
+                    continue
+            except (OSError, RuntimeError):
                 continue
             seen.add(resolved)
             found.append(resolved)

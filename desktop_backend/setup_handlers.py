@@ -73,8 +73,17 @@ async def handle_setup_summary(request: web.Request) -> web.Response:
 
 
 async def handle_setup_capabilities(request: web.Request) -> web.Response:
+    from urllib.parse import urlsplit
+
     manager = _setup(request)
     manifest = manager.manifest
+    runtime = manifest.runtime
+    runtime_hosts = set()
+    if runtime is not None:
+        runtime_hosts.update(source.host for source in runtime.comfyui_sources)
+        if runtime.python_embed is not None:
+            runtime_hosts.update(source.host for source in runtime.python_embed.sources)
+        runtime_hosts.update(urlsplit(url).hostname for url in runtime.pip_index_urls)
     capabilities: dict[str, Any] = {
         "tiers": {
             name: [{"step": s.step, "group": s.group} for s in steps]
@@ -96,6 +105,7 @@ async def handle_setup_capabilities(request: web.Request) -> web.Response:
             for group in manifest.model_groups
         },
         "source_hosts": sorted({s.host for m in manifest.models.values() for s in m.sources}),
+        "runtime_hosts": sorted(host for host in runtime_hosts if host in manifest.bridge.allowed_hosts),
         "node_groups": {
             name: {"nodes": list(g.nodes), "pip_packages": list(g.pip_packages)}
             for name, g in manifest.node_groups.items()
@@ -208,6 +218,8 @@ def _job_summary(job: Any) -> dict[str, Any]:
         "status": job.status,
         "error_code": job.error_code,
         "error_message": job.error_message,
+        "runtime_message": getattr(job, "runtime_message", ""),
+        "runtime_log": list(getattr(job, "runtime_log", ())),
         "steps": [s.to_dict() for s in job.steps],
     }
 

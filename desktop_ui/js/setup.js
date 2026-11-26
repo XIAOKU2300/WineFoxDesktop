@@ -141,7 +141,11 @@ export class EnvSetupView {
     this.mirrorResults = null;
     this.preferredHost = "";
     this.installRoot = "";
+    this.selectedRoot = "";
     this.runtimeNote = "";
+    this.showRetryMirrors = false;
+    this.showRuntimeLog = false;
+    this.retrying = false;
   }
 
   // ------------------------------------------------------------- 生命周期
@@ -334,6 +338,7 @@ export class EnvSetupView {
 
     return el("div", { class: "stack-3" }, [
       cards,
+      s.root_warning ? el("div", { class: "notice warn", role: "status" }, esc(s.root_warning)) : null,
       manualMissing && repairBtn
         ? el("div", { class: "row wrap gap-2" }, [
             repairBtn,
@@ -581,6 +586,8 @@ export class EnvSetupView {
       this.renderJobStatusLine(job),
       this.renderJobSteps(job),
       this.renderJobActions(job),
+      this.showRuntimeLog ? el("pre", { class: "setup-runtime-log", tabindex: "0", "aria-label": "安装日志" },
+        esc([...(job.runtime_log || []), job.error_message].filter(Boolean).join("\n") || "暂时没有日志")) : null,
     ]);
     panel.replaceChildren(head, body);
   }
@@ -608,6 +615,7 @@ export class EnvSetupView {
   }
 
   jobStatusText(job) {
+    if (job.status === "failed") return job.error_message || "某一步骤失败";
     // 所有在下载的组件（模型/节点/本体/Python 包）统一显示进度。
     if (this.currentItem?.size != null && this.currentItem.size > 0) {
       const item = this.currentItem;
@@ -621,9 +629,8 @@ export class EnvSetupView {
     }
     if (this.currentItem) return "正在安装组件";
     if (this.currentPip) return `正在安装依赖 ${this.currentPip}`;
-    if (this.runtimeNote) return this.runtimeNote;
+    if (this.runtimeNote || job.runtime_message) return this.runtimeNote || job.runtime_message;
     if (job.status === "rolling_back") return this.rollbackFailure ? `回滚受阻：${this.rollbackFailure}` : "正在恢复安装前的文件…";
-    if (job.status === "failed") return job.error_message || "某一步骤失败";
     if (job.status === "running") {
       const running = job.steps.find((s) => s.status === "running");
       return running ? `正在执行：${localizeStepLabel(running.label)}` : "准备就绪";
@@ -667,7 +674,8 @@ export class EnvSetupView {
         ]));
       } else {
         sub.push(loadingState(
-          item ? `正在下载 ${item.id}${item.size ? ` · ${fmtBytes(item.size)}` : ""}` : "正在下载",
+          item ? `正在下载 ${item.id}${item.size ? ` · ${fmtBytes(item.size)}` : ""}`
+            : step.kind === "python_runtime" ? (this.runtimeNote || this.jobData?.runtime_message || "正在准备 Python 运行时") : "正在下载",
           { compact: true },
         ));
       }
@@ -701,7 +709,26 @@ export class EnvSetupView {
       actions.push(el("button", { class: "btn btn-danger btn-sm", id: "setup-cancel", type: "button" }, [ic("x"), esc("取消安装")]));
     }
     if (job.status === "failed") {
-      actions.push(el("button", { class: "btn btn-sm", id: "setup-retry", type: "button" }, [ic("restore"), esc("重试失败步骤")]));
+      actions.push(el("button", { class: "btn btn-sm", id: "setup-retry", type: "button", disabled: this.retrying }, [ic("restore"), esc("重试")]));
+      actions.push(el("button", {
+        class: "btn btn-sm", id: "setup-retry-mirror", type: "button",
+        "aria-expanded": String(this.showRetryMirrors), disabled: this.retrying,
+      }, [ic("refresh"), esc("换镜像重试")]));
+      actions.push(el("button", {
+        class: "btn btn-sm", id: "setup-job-log", type: "button", "aria-expanded": String(this.showRuntimeLog),
+      }, [ic("file"), esc(this.showRuntimeLog ? "收起日志" : "查看日志")]));
+      if (this.showRetryMirrors) {
+        const runtime = job.steps?.some((step) =>
+          step.status === "failed" && ["python_runtime", "comfyui", "requirements"].includes(step.kind));
+        const hosts = runtime ? (this.capabilities?.runtime_hosts || []) : this.mirrorHosts();
+        const select = el("select", { id: "setup-retry-host", class: "input", "aria-label": "下载镜像" },
+          hosts.map((host) => el("option", { value: host }, esc(host))));
+        actions.push(el("div", { class: "row wrap gap-2" }, [
+          select,
+          el("button", { class: "btn btn-sm", type: "button", disabled: !hosts.length || this.retrying,
+            onclick: () => void this.retryJob(select.value) }, "用此镜像重试"),
+        ]));
+      }
       actions.push(el("button", { class: "btn btn-sm", id: "setup-rollback", type: "button" }, [ic("trash"), esc("回滚本次安装")]));
     }
     if (["success", "failed", "cancelled", "rolled_back"].includes(job.status)) {
@@ -719,6 +746,15 @@ export class EnvSetupView {
     }
     if (job.status === "failed") {
       $("#setup-retry", wrap)?.addEventListener("click", () => void this.retryJob());
+      $("#setup-retry-mirror", wrap)?.addEventListener("click", () => {
+        this.showRetryMirrors = !this.showRetryMirrors;
+        this._scheduleJobRender();
+      });
+      $("#setup-job-log", wrap)?.addEventListener("click", () => {
+        this.showRuntimeLog = !this.showRuntimeLog;
+        if (this.showRuntimeLog) void this.syncJob();
+        this._scheduleJobRender();
+      });
       $("#setup-rollback", wrap)?.addEventListener("click", () => void this.rollbackJob());
     }
     if (["success", "failed", "cancelled", "rolled_back"].includes(job.status)) {
@@ -761,6 +797,8 @@ export class EnvSetupView {
     this.currentPip = null;
     this.rollbackFailure = null;
     this.runtimeNote = "";
+    this.showRetryMirrors = false;
+    this.showRuntimeLog = false;
     this.render();
     void this.syncJob();
     this.subscribeJob(jobId);
@@ -868,6 +906,8 @@ export class EnvSetupView {
         if (step) { step.status = "failed"; step.error_code = event.code; step.error_message = event.message; }
         job.error_code = job.error_code || event.code;
         job.error_message = event.message;
+        this.currentItem = null;
+        this.currentPip = null;
         break;
       }
       case "item_started":
@@ -900,6 +940,9 @@ export class EnvSetupView {
         break;
       case "runtime_skipped":
         this.runtimeNote = `${event.component === "comfyui" ? "ComfyUI" : "Python"} 已存在，自动跳过`;
+        break;
+      case "runtime_progress":
+        this.runtimeNote = event.message || "";
         break;
       case "runtime_installed":
         this.runtimeNote = event.component === "requirements"
@@ -1034,8 +1077,10 @@ export class EnvSetupView {
     this.starting = true;
     this.render();
     try {
-      // 常规安装 root 由后端扫描缓存决定；从零装机回传用户选定的安装目录
-      const job = await api.setupStartJob({ plan: this.plan, root: this.profile === "bootstrap" ? this.installRoot : undefined });
+      const root = this.profile === "bootstrap" ? this.installRoot : this.selectedRoot;
+      const job = await api.setupStartJob({ plan: this.plan, root: root || undefined });
+      if (job.root_warning) toast(job.root_warning, "warn");
+      if (root) this.selectedRoot = root;
       this.starting = false;
       this.plan = null;
       this.profile = null;
@@ -1057,13 +1102,24 @@ export class EnvSetupView {
     }
   }
 
-  async retryJob() {
-    if (!this.activeJobId) return;
+  async retryJob(host = "") {
+    if (!this.activeJobId || this.retrying) return;
+    const jobId = this.activeJobId;
+    this.retrying = true;
+    this._scheduleJobRender();
     try {
-      const result = await api.setupRetryJob(this.activeJobId);
-      this.openJob(result.id);
+      if (host) {
+        const preference = await api.setupSetMirrorPreference(host);
+        this.preferredHost = preference?.preferred_host || host;
+      }
+      if (this.activeJobId !== jobId) return;
+      const result = await api.setupRetryJob(jobId);
+      if (this.activeJobId === jobId) this.openJob(result.id);
     } catch (error) {
       toast("重试失败：" + error.message, "err");
+    } finally {
+      this.retrying = false;
+      this._scheduleJobRender();
     }
   }
 
@@ -1122,9 +1178,12 @@ export class EnvSetupView {
       return;
     }
     try {
-      await api.setupScan({ root: result.path, force: true });
+      const status = await api.setupScan({ root: result.path, force: true });
+      this.selectedRoot = result.path;
+      this.plan = null;
+      this.profile = null;
       await this.load();
-      toast("已切换根目录", "ok");
+      toast(status.root_warning || "已切换根目录", status.root_warning ? "warn" : "ok");
     } catch (error) {
       toast("目录校验失败：" + error.message, "err");
     }
