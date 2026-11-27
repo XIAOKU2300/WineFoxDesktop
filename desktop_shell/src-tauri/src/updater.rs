@@ -8,7 +8,7 @@
 //!
 //! 更新源：GitHub Release 静态 latest.json + Ed25519 签名（硬要求）。
 //! 公钥编译期内嵌仓库 `packaging/updater/pubkey.b64`（真实发布公钥，仅提交公钥），
-//! 可被环境变量 `WINE_FOX_UPDATE_PUBKEY`（base64）覆盖；私钥只在发布机，绝不入库。
+//! 可在构建时用 `WINE_FOX_UPDATE_PUBKEY`（base64）覆盖；私钥只在发布机，绝不入库。
 
 use crate::winhttp;
 use crate::SidecarManager;
@@ -430,7 +430,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// 更新公钥：优先环境变量 `WINE_FOX_UPDATE_PUBKEY`（base64），否则编译期内嵌
+/// 更新公钥：优先构建环境变量 `WINE_FOX_UPDATE_PUBKEY`（base64），否则编译期内嵌
 /// 仓库中的 `packaging/updater/pubkey.b64`（真实发布公钥）。
 fn resolve_pubkey_b64() -> &'static str {
     option_env!("WINE_FOX_UPDATE_PUBKEY")
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn committed_pubkey_is_valid_ed25519() {
-        let b64 = resolve_pubkey_b64();
+        let b64 = include_str!("../../../packaging/updater/pubkey.b64");
         assert!(!b64.is_empty(), "编译期内嵌公钥不应为空");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
@@ -637,6 +637,27 @@ mod tests {
         assert_eq!(bytes.len(), 32, "Ed25519 公钥必须是 32 字节");
         ed25519_dalek::VerifyingKey::from_bytes(&bytes.try_into().unwrap())
             .expect("内嵌公钥应为有效 Ed25519 公钥");
+    }
+
+    #[test]
+    #[ignore = "requires an installer, a locally signed feed and a test public key at build time"]
+    fn rotated_key_verifies_packaged_installer() {
+        let feed_path = std::env::var_os("WINEFOX_TEST_FEED").expect("missing test feed path");
+        let installer_path =
+            std::env::var_os("WINEFOX_TEST_INSTALLER").expect("missing test installer path");
+        let feed = parse_feed(&std::fs::read(feed_path).expect("cannot read test feed"))
+            .expect("invalid test feed");
+        let release = feed.platforms.windows_x86_64;
+        let mut body = std::fs::read(installer_path).expect("cannot read test installer");
+        assert_eq!(feed.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(release.size, body.len() as u64);
+        verify_installer_signature(resolve_pubkey_b64(), &release.signature, &body)
+            .expect("the rebuilt updater must accept the signed installer");
+
+        let committed_key = include_str!("../../../packaging/updater/pubkey.b64");
+        assert!(verify_installer_signature(committed_key, &release.signature, &body).is_err());
+        body[0] ^= 1;
+        assert!(verify_installer_signature(resolve_pubkey_b64(), &release.signature, &body).is_err());
     }
 
     #[test]

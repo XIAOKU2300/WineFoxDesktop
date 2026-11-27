@@ -32,6 +32,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $SidecarDir "_internal") -Destination (Join-Path $StageDestination "_internal") -Recurse
     Copy-Item -LiteralPath $ShellExe -Destination (Join-Path $StageDestination "WineFox.exe")
     Copy-Item -LiteralPath (Join-Path $Root "desktop_shell\VERSION.txt") -Destination (Join-Path $StageDestination "VERSION.txt")
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Start-WineFox.cmd") -Destination $StageDestination
 
     $replaced = $false
     if (Test-Path -LiteralPath $Destination) {

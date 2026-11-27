@@ -11,7 +11,7 @@ base64），并写出 latest.json。latest.json 随安装包一起上传到 GitH
         --key <私钥路径> [--notes <更新说明>] [--out <输出路径>]
 
 私钥口令：优先环境变量 WINEFOX_UPDATE_KEY_PASSPHRASE，未设置时回退到
-`~/.winefox/update.pass`。私钥与口令都必须在发布机本地，绝不进入代码仓库。
+私钥所在目录的 `update.pass`。私钥与口令都必须在发布机本地，绝不进入代码仓库。
 """
 
 import argparse
@@ -25,11 +25,11 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 
-def _passphrase() -> bytes | None:
+def _passphrase(key_path: pathlib.Path) -> bytes | None:
     env = os.environ.get("WINEFOX_UPDATE_KEY_PASSPHRASE", "").strip()
     if env:
         return env.encode()
-    pass_file = pathlib.Path.home() / ".winefox" / "update.pass"
+    pass_file = key_path.with_name("update.pass")
     if pass_file.is_file():
         return pass_file.read_text(encoding="utf-8").strip().encode()
     return None
@@ -37,7 +37,7 @@ def _passphrase() -> bytes | None:
 
 def load_private_key(path: pathlib.Path):
     data = path.read_bytes()
-    passphrase = _passphrase()
+    passphrase = _passphrase(path)
     # 兼容 PEM/OpenSSH 两种私钥封装；无口令密钥也支持。
     for loader in (serialization.load_pem_private_key, serialization.load_ssh_private_key):
         try:

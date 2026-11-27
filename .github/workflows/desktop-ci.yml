@@ -27,6 +27,14 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  signing-key-guard:
+    name: Reject committed signing secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan the Git index
+        run: python3 packaging/updater/check_private_keys.py
+
   python-unit-tests: # [REAL] existing 54 tests + static checks
     name: Python unit tests (54 existing)
     runs-on: windows-latest

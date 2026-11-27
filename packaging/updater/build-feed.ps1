@@ -10,7 +10,8 @@
 
 param(
     [string]$Tag = "",
-    [string]$Notes = ""
+    [string]$Notes = "",
+    [string]$KeyPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,9 +29,9 @@ if (-not $Tag) { $Tag = "v$version" }
 $filename = "WineFox-Setup-$version-x64.exe"
 $url = "https://github.com/XIAOKU2300/WineFoxDesktop/releases/download/$Tag/$filename"
 
-$key = Join-Path $HOME ".winefox\update.key"
-if (-not (Test-Path $key)) {
-    throw "未找到更新私钥：$key（私钥只能在发布机，不得进入代码仓库）"
+if (-not $KeyPath) { $KeyPath = Join-Path $HOME ".winefox\update.key" }
+if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
+    throw "未找到更新私钥：$KeyPath（私钥只能在发布机，不得进入代码仓库）"
 }
 
 $out = Join-Path $root "packaging\nsis\latest.json"
@@ -38,7 +39,7 @@ $out = Join-Path $root "packaging\nsis\latest.json"
     --version $version `
     --url $url `
     --installer $installer `
-    --key $key `
+    --key $KeyPath `
     --notes $Notes `
     --out $out
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

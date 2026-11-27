@@ -6,6 +6,7 @@ import { el, $, $$, ic, esc, toast, loadingState, updateBridge, fmtBytesSize, fm
 import { api } from "../api.js";
 import { store } from "../store.js";
 
+const RELEASES_URL = "https://github.com/XIAOKU2300/WineFoxDesktop/releases/latest";
 const CHARACTER_SOURCE_ERROR = "角色数据源仅支持 https://safebooru.donmai.us 或 https://danbooru.donmai.us";
 const CHARACTER_SOURCES = ["https://danbooru.donmai.us", "https://safebooru.donmai.us"];
 const CHARACTER_SOURCE_REASONS = {
@@ -1237,7 +1238,10 @@ export class SettingsView {
         node = loadingState("正在检查更新…", { compact: true });
         break;
       case "upToDate":
-        node = el("p", { class: "up-ok" }, [ic("check"), el("span", {}, `已是最新版本 ${state.currentVersion || ""}`)]);
+        node = el("div", { class: "stack-1" }, [
+          el("p", { class: "up-ok" }, [ic("check"), el("span", {}, `当前更新渠道未发现新版本 ${state.currentVersion || ""}`)]),
+          manualUpdateHint(),
+        ]);
         break;
       case "available":
         node = el("div", { class: "up-available stack-2" }, [
@@ -1278,7 +1282,8 @@ export class SettingsView {
       case "failed":
         node = el("div", { class: "stack-1" }, [
           el("p", { class: "text-sm", style: "color:var(--danger)" }, [ic("warn"), esc(` ${state.error || "检查失败，请检查网络"}`)]),
-          el("p", { class: "text-xs text-muted" }, "提示：更新走 GitHub，若在代理/防火墙环境请开启系统代理后重试；应用会自动使用系统代理。"),
+          el("p", { class: "text-xs text-muted" }, "应用使用系统代理访问 GitHub。请检查网络后重试。"),
+          manualUpdateHint(),
         ]);
         break;
       default:
@@ -1295,6 +1300,14 @@ export class SettingsView {
     });
   }
 
+}
+
+function manualUpdateHint() {
+  return el("p", { class: "text-xs text-muted" }, [
+    "如长期提示无更新，请到 ",
+    el("a", { href: RELEASES_URL, target: "_blank", rel: "noopener noreferrer" }, "GitHub Releases"),
+    " 手动下载。",
+  ]);
 }
 
 function withDeadline(run, ms, message) {

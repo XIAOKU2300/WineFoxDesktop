@@ -6,10 +6,11 @@
 
 - **私钥只在发布机**：位于 `~/.winefox/update.key`（Ed25519，OpenSSH 格式，
   带口令加密），口令保存在 `~/.winefox/update.pass` 或环境变量
-  `WINEFOX_UPDATE_KEY_PASSPHRASE`。两者都**绝不进入代码仓库**。
+  `WINEFOX_UPDATE_KEY_PASSPHRASE`。两者都**绝不进入代码仓库**。使用 `-KeyPath`
+  指定其他密钥目录时，默认从密钥所在目录读 `update.pass`。
 - **仓库只提交公钥**：`pubkey.b64`（32 字节原始 Ed25519 公钥的 base64），
   由 Rust 编译期内嵌（`desktop_shell/src-tauri/src/updater.rs` 的
-  `resolve_pubkey_b64()`，可被环境变量 `WINE_FOX_UPDATE_PUBKEY` 覆盖）。
+  `resolve_pubkey_b64()`，可在构建时用 `WINE_FOX_UPDATE_PUBKEY` 覆盖）。
 - 更新流程：下载 `latest.json` → 下载安装包 → 用内嵌公钥验证安装包
   Ed25519 签名 → 通过后关闭 sidecar、以 `/S` 静默启动安装器 → 退出。
   签名失败立即终止，绝不提供“强制安装”。
@@ -19,13 +20,11 @@
 ## 签名与发布清单（发布机操作）
 
 1. 生成密钥对（只需一次，已有则跳过）：
+   ```powershell
+   python packaging/updater/gen_key.py
    ```
-   python -c "from packaging.updater import gen_key; gen_key.gen()"
-   ```
-   或直接运行 `packaging/updater/gen_key.py`。生成后：
-   - `~/.winefox/update.key`：私钥（带口令）
-   - `~/.winefox/update.pass`：口令
-   - `packaging/updater/pubkey.b64`：公钥（提交进仓库）
+   私钥、口令以及待替换的公钥 `update.pub.b64` 会写入 `~/.winefox/`。
+   按[换钥手册](ROTATE_KEY.md)更换仓库公钥并构建后，再签名安装包。
 
 2. 构建安装包后（`packaging\nsis\WineFox-Setup-<版本>-x64.exe`），签名并生成清单：
    ```
@@ -45,4 +44,6 @@
 | `pubkey.b64` | 真实发布公钥（32 字节 base64），Rust 编译期内嵌 |
 | `sign_feed.py` | 对安装包计算 Ed25519 签名并写出 `latest.json` |
 | `build-feed.ps1` | 发布机一键入口：取版本、定位安装包、调 `sign_feed.py` |
+| `check_private_keys.py` | 检查 Git 暂存区的密钥文件名和私钥格式 |
+| `ROTATE_KEY.md` | 更新签名换钥与旧版升级步骤 |
 | `README.md` | 本文件 |

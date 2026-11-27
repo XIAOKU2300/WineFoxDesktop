@@ -124,7 +124,7 @@ Write-Host "== selftest packaged sidecar ==" -ForegroundColor Cyan
 & $SidecarExe --version
 $code = $LASTEXITCODE
 if ($code -ne 0) { throw "packaged sidecar --version failed (rc=$code)" }
-& $SidecarExe --selftest
+& $SidecarExe --selftest | Where-Object { $_ -notmatch '"bootstrapPath"' }
 if ($LASTEXITCODE -ne 0) { throw "packaged sidecar --selftest failed" }
 
 # -------------------------------------------------- size policy verification ----

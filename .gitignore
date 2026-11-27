@@ -44,6 +44,12 @@ html_render_cache/
 # 环境变量/密钥
 .env
 .env.*
+.winefox/
+update.pass
+*.key
+*.p12
+*.pfx
+*.ppk
 
 # CodeGraph index（本地索引，不提交）
 .codegraph/
@@ -64,6 +70,8 @@ packaging/.build/
 packaging/dist/
 packaging/pyinstaller/generated/
 packaging/nsis/payload/
+packaging/nsis/WineFox-Setup-*.exe
+packaging/nsis/latest.json
 reports/pre-public-release-verify.json
 
 # Git 提交脚本（不需要提交）
