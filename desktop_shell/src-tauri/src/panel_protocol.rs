@@ -20,15 +20,19 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // 正常进行中的搜索包装成 HTTP 502 Bad Gateway。
 const LORA_SEARCH_TIMEOUT: Duration = Duration::from_secs(55);
 const LORA_PREVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+const LOCAL_LORA_SCAN_TIMEOUT: Duration = Duration::from_secs(45);
 // Keep the panel connection open for the sidecar's official-source lookup and
 // fallback, including the settings view's 34-second connection test.
 const CHARACTER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(40);
 
 fn request_timeout(sidecar_path: &str) -> Duration {
-    let path = sidecar_path.split_once('?').map_or(sidecar_path, |(path, _)| path);
+    let path = sidecar_path
+        .split_once('?')
+        .map_or(sidecar_path, |(path, _)| path);
     match path {
         "/api/v1/lora/search" => LORA_SEARCH_TIMEOUT,
         "/api/v1/lora/preview" => LORA_PREVIEW_TIMEOUT,
+        "/api/v1/lora/library/scan-local" => LOCAL_LORA_SCAN_TIMEOUT,
         "/api/v1/characters" | "/api/v1/characters/preview" | "/api/v1/characters/test" => {
             CHARACTER_LOOKUP_TIMEOUT
         }
@@ -277,6 +281,20 @@ mod tests {
             "/api/v1/characters/cache/clear",
             "/api/v1/characters/previewish",
             "/api/v1/settings",
+        ] {
+            assert_eq!(request_timeout(path), Duration::from_secs(5), "{path}");
+        }
+    }
+
+    #[test]
+    fn local_lora_scan_can_finish_after_the_default_panel_timeout() {
+        assert_eq!(
+            request_timeout("/api/v1/lora/library/scan-local"),
+            Duration::from_secs(45)
+        );
+        for path in [
+            "/api/v1/lora/library?family=illustrious",
+            "/api/v1/lora/library/scan-local-other",
         ] {
             assert_eq!(request_timeout(path), Duration::from_secs(5), "{path}");
         }
