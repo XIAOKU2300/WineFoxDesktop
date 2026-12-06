@@ -4,6 +4,7 @@
 import { el, $, $$, ic, esc, fmtRelative, debouncedSearchInput, loadingState, toast, downloadUrl, saveImageDialog } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
+import { decorativeLine } from "../paper-art.js";
 
 /* 分类字段兼容：真实后端 /categories 返回 {name, count}，mock 返回 {id, label, count}。
  * 统一在这里归一化，避免 chip 显示 "undefined" 且点击筛选失效。 */
@@ -43,6 +44,7 @@ export class FavoritesView {
 
   render() {
     const root = this.root;
+    root.classList.add("favorites-paper");
     root.innerHTML = "";
     root.append(
       el("div", { class: "view-head" }, [
@@ -110,6 +112,7 @@ export class FavoritesView {
       const grid = el("div", { class: "img-grid", id: "f-grid" });
       if (!items.length) {
         grid.append(el("div", { class: "empty", style: "column-span: all" }, [
+          decorativeLine("empty", "favorites-empty-art"),
           ic("fav"),
           el("div", { class: "empty-title" }, this.q ? "没有匹配的收藏" : "还没有收藏"),
           el("div", { class: "empty-desc" }, this.q ? "换一个关键词试试。" : "在「历史」中点星标，或点击「新建收藏」。"),
@@ -126,6 +129,7 @@ export class FavoritesView {
     } catch (e) {
       if (token !== this.loadToken) return;
       body.replaceChildren(el("div", { class: "empty" }, [
+        decorativeLine("cross", "favorites-error-art"),
         ic("warn"),
         el("div", { class: "empty-title" }, "收藏加载失败"),
         el("div", { class: "empty-desc" }, esc(e.message)),
@@ -146,7 +150,7 @@ export class FavoritesView {
           el("button", { class: "cell-btn", type: "button", "aria-label": "删除收藏", title: "删除收藏" }, [ic("trash")]),
         ]),
       ]),
-      el("div", { class: "fav-note" }, [
+      el("div", { class: "fav-note wf-paper" }, [
         el("b", {}, esc(it.category ? `${it.category} · ` : "") + (it.note || it.prompt || "未命名收藏")),
         el("span", {}, esc(fmtRelative(it.created_at))),
       ]),

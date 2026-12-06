@@ -926,6 +926,42 @@
 .fav-cell .fav-note { padding: 8px 10px; font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--hairline); }
 .fav-cell .fav-note b { display: block; font-weight: 550; color: var(--text-2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.favorites-paper #f-grid.img-grid > .fav-cell {
+  padding: 4px; border-radius: 4px; border-color: var(--paper-edge); background: var(--paper);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.favorites-paper #f-grid .fav-note {
+  margin-top: 5px; padding: 8px 9px; border-top: 0; border-left: 2px solid var(--pen-gold); background-color: var(--paper-2);
+}
+.favorites-paper #f-grid .fav-note b {
+  white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.favorites-paper #f-grid .fav-note > span { display: block; margin-top: 4px; }
+.favorites-paper #f-grid .fav-thumb:has(.fav-thumb-placeholder) { min-height: 124px; }
+.favorites-paper #f-grid .fav-thumb-placeholder { background: var(--paper-2); }
+.favorites-paper #f-grid.img-grid > :nth-child(-n+8) {
+  animation: favoritePhotoAttach 300ms var(--ease-pen) backwards;
+  animation-delay: calc(var(--photo-order, 0) * 40ms);
+}
+.favorites-paper #f-grid.img-grid > :nth-child(2) { --photo-order: 1; }
+.favorites-paper #f-grid.img-grid > :nth-child(3) { --photo-order: 2; }
+.favorites-paper #f-grid.img-grid > :nth-child(4) { --photo-order: 3; }
+.favorites-paper #f-grid.img-grid > :nth-child(5) { --photo-order: 4; }
+.favorites-paper #f-grid.img-grid > :nth-child(6) { --photo-order: 5; }
+.favorites-paper #f-grid.img-grid > :nth-child(7) { --photo-order: 6; }
+.favorites-paper #f-grid.img-grid > :nth-child(8) { --photo-order: 7; }
+.favorites-paper #f-grid.img-grid > :nth-child(n+9) { animation: none; }
+.favorites-paper .favorites-empty-art { display: block; width: min(240px, 100%); height: 144px; margin: 0 auto 8px; }
+.favorites-paper .favorites-error-art { display: block; width: 60px; height: 54px; margin: 0 auto 8px; color: var(--danger); }
+.favorites-paper .empty > .ui-icon { display: none; }
+.favorites-paper .favorites-empty-art .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.favorites-paper .cat-chip { border-radius: 4px; background: var(--paper); }
+.favorites-paper .cat-chip[aria-pressed="true"] { color: var(--ink); background: var(--paper-2); border-bottom: 2px solid var(--pen-rose); }
+@keyframes favoritePhotoAttach {
+  from { opacity: 0; transform: translateY(9px) rotate(.25deg); }
+  to { opacity: 1; transform: none; }
+}
+
 /* ================= 模型页 ================= */
 .model-list { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 72px; }
 .model-more { align-self: center; margin: var(--sp-2) 0; }
