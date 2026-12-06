@@ -1481,6 +1481,18 @@
   background: var(--paper-2);
   animation: none;
 }
+.lora-library-thumb.is-loading::before,
+.lora-market-thumb.is-loading::before,
+.lora-detail-preview.is-loading::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  opacity: 1;
+  transform: none;
+  border-bottom: 1px solid var(--pencil);
+  pointer-events: none;
+  animation: loraPreviewLoading 1.55s ease-in-out infinite;
+}
 .lora-library-thumb.is-loading::after,
 .lora-market-thumb.is-loading::after,
 .lora-detail-preview.is-loading::after {
@@ -1491,7 +1503,11 @@
   opacity: 1;
   border-color: var(--paper-edge);
   background: repeating-linear-gradient(-35deg, transparent 0 5px, color-mix(in srgb, var(--pencil) 24%, transparent) 5px 6px);
-  animation: loraPreviewShimmer 1.25s var(--ease-pen) infinite;
+  animation: loraPreviewShimmer 1.25s ease-in-out infinite;
+}
+@keyframes loraPreviewLoading {
+  0% { clip-path: inset(0 100% 0 0); }
+  70%, 100% { clip-path: inset(0); }
 }
 @keyframes loraPreviewShimmer {
   0% { clip-path: inset(0 100% 0 0); }
