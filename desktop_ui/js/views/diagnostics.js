@@ -5,6 +5,7 @@
 import { el, $, $$, ic, esc, sanitizeName, toast, downloadText, loadingState } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
+import { decorativeLine } from "../paper-art.js";
 
 export class DiagnosticsView {
   constructor() {
@@ -92,6 +93,7 @@ export class DiagnosticsView {
       body.append(
         el("div", { class: "card card-pad stack-3" }, [
           el("div", { class: "row gap-3" }, [ic("warn"), el("b", {}, "无法获取诊断数据")]),
+          decorativeLine("cross", "wf-offline-art wf-ink"),
           el("p", { class: "text-sm text-muted" }, esc(this.error?.message || "后端服务不可用。诊断页仍然可用：请检查 WineFox 服务是否已启动。")),
         ]),
       );
@@ -188,7 +190,10 @@ export class DiagnosticsView {
         el("div", { class: "sec-body stack-2" }, cfg.length ? visibleConfig.map((c) =>
           el("div", { class: "model-row" }, [
             el("div", { class: "grow" }, [el("div", { class: "m-name" }, esc(c.label || c.id)), el("div", { class: "m-sub" }, esc(c.detail || ""))]),
-            el("span", { class: "badge " + ({ ok: "ok", warn: "warn", fail: "danger" }[c.status] || "") }, esc({ ok: "正常", warn: "注意", fail: "异常" }[c.status] || c.status)),
+            el("span", { class: "badge " + ({ ok: "ok", warn: "warn", fail: "danger" }[c.status] || "") }, [
+              decorativeLine(c.status === "ok" ? "check" : c.status === "fail" ? "cross" : "circle", "wf-status-mark wf-ink"),
+              esc({ ok: "正常", warn: "注意", fail: "异常" }[c.status] || c.status),
+            ]),
           ])) : el("p", { class: "text-sm text-muted" }, "无配置项")),
         ]),
     );

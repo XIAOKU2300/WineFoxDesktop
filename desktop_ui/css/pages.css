@@ -1598,6 +1598,15 @@
   white-space: pre-wrap; word-break: break-all; color: var(--text-2);
 }
 .log-box .lw { color: var(--warn); } .log-box .le { color: var(--danger); } .log-box .li { color: var(--muted); }
+.log-box {
+  line-height: 24px;
+  border-radius: 2px;
+  background-color: var(--paper-2);
+  background-image: repeating-linear-gradient(transparent 0 23px, var(--rule-line) 23px 24px);
+  background-position: 0 var(--sp-3);
+}
+.diag-grid .diag-item { border-radius: 3px; border-color: var(--paper-edge); background: var(--paper); }
+.wf-offline-art { display: block; width: 64px; height: 52px; color: var(--danger); margin-bottom: var(--sp-2); }
 
 /* ================= 预览大图 ================= */
 .preview-overlay { opacity: 0; transition: opacity 200ms var(--ease); }
