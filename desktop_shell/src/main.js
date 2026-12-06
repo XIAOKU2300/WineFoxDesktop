@@ -1,6 +1,14 @@
 /* WineFox shell: one continuous launch scene, then the real desktop UI. */
 "use strict";
 
+const APPEARANCE_KEY = "winefox-shell-appearance";
+// This script runs before the stylesheet so a saved theme owns the first paint.
+try {
+  const appearance = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "null");
+  if (appearance) applyAppearance(appearance.theme, appearance.motion);
+} catch { /* An unavailable preference store must not block startup. */ }
+document.documentElement.dataset.pageHidden = String(document.hidden);
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -9,6 +17,37 @@ const PANEL_ORIGIN = "http://winefox-panel.localhost";
 let current = null;
 let panelReady = false;
 let exitModalShown = false;
+const hiddenAnimations = new Set();
+
+function applyAppearance(theme, motion) {
+  if (!["light", "dark", "pink"].includes(theme) || !["", "reduce", "full"].includes(motion)) return;
+  document.documentElement.dataset.theme = theme;
+  if (motion) document.documentElement.dataset.motion = motion;
+  else delete document.documentElement.dataset.motion;
+  try {
+    localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ theme, motion }));
+  } catch { /* Appearance remains usable when preference storage is unavailable. */ }
+}
+
+function syncAnimationVisibility() {
+  if (document.hidden) {
+    for (const animation of document.getAnimations()) {
+      if (animation.playState !== "running") continue;
+      animation.pause();
+      hiddenAnimations.add(animation);
+    }
+  }
+  document.documentElement.dataset.pageHidden = String(document.hidden);
+  if (!document.hidden) {
+    for (const animation of hiddenAnimations) {
+      if (animation.playState === "paused") animation.play();
+    }
+    hiddenAnimations.clear();
+  }
+}
+
+document.addEventListener("visibilitychange", syncAnimationVisibility);
+syncAnimationVisibility();
 
 async function refreshStatus() {
   try {
@@ -137,6 +176,9 @@ async function boot() {
     const panel = $("panel");
     if (event.source !== panel.contentWindow || !event.data) return;
     if (event.origin !== PANEL_ORIGIN) return;
+    if (event.data.type === "winefox-ui-appearance") {
+      applyAppearance(event.data.theme, event.data.motion);
+    }
     if (event.data.type === "winefox-ui-progress" && typeof event.data.label === "string") {
       setLaunchText(event.data.label);
     }

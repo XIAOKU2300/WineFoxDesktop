@@ -84,56 +84,6 @@
   from { clip-path: inset(0 0 0 0); }
   to { clip-path: inset(0 0 0 100%); }
 }
-html[data-page-hidden="true"] .wf-bloom,
-html[data-page-hidden="true"] .wf-stack,
-html[data-page-hidden="true"] .wf-develop-mask {
-  animation-play-state: paused;
-}
 @supports not (backdrop-filter: blur(1px)) {
   .wf-glass { background: var(--paper); }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .wf-glass { background: var(--paper); backdrop-filter: none; -webkit-backdrop-filter: none; }
-}
-@media (forced-colors: active) {
-  .wf-paper, .wf-glass { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
-  .wf-paper::before, .wf-glass-3::before { display: none; }
-}
-html[data-motion="reduce"] .wf-paper,
-html[data-motion="reduce"] .wf-glass,
-html[data-motion="reduce"] .wf-paper *,
-html[data-motion="reduce"] .wf-glass *,
-html[data-motion="reduce"] .wf-paper::before,
-html[data-motion="reduce"] .wf-glass::before,
-html[data-motion="reduce"] .wf-paper *::before,
-html[data-motion="reduce"] .wf-paper *::after {
-  animation: none !important;
-  transition: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-html[data-motion="reduce"] .wf-lift,
-html[data-motion="reduce"] .wf-bloom,
-html[data-motion="reduce"] .wf-stack { transform: none !important; }
-html[data-motion="reduce"] .wf-glass { background-color: var(--paper); }
-html[data-motion="reduce"] .wf-develop-mask { clip-path: inset(0 0 0 100%); }
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-motion="full"]) .wf-paper,
-  html:not([data-motion="full"]) .wf-glass,
-  html:not([data-motion="full"]) .wf-paper *,
-  html:not([data-motion="full"]) .wf-glass *,
-  html:not([data-motion="full"]) .wf-paper::before,
-  html:not([data-motion="full"]) .wf-glass::before,
-  html:not([data-motion="full"]) .wf-paper *::before,
-  html:not([data-motion="full"]) .wf-paper *::after {
-    animation: none !important;
-    transition: none !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-  }
-  html:not([data-motion="full"]) .wf-lift,
-  html:not([data-motion="full"]) .wf-bloom,
-  html:not([data-motion="full"]) .wf-stack { transform: none !important; }
-  html:not([data-motion="full"]) .wf-glass { background-color: var(--paper); }
-  html:not([data-motion="full"]) .wf-develop-mask { clip-path: inset(0 0 0 100%); }
 }

@@ -970,8 +970,7 @@ export class LoraLibraryView {
    * 飞行层只承载一张克隆图，只动画 transform（返航另加 opacity）。
    * 阴影、滤镜、描边全部退出动画：深度感交给遮罩渐暗与详情面板自身的
    * 静态阴影（随面板淡入），飞行层本身轻如纸页，全程交给合成器合成。
-   * 圆角是唯一随行的插值属性——缩放会让半径视觉放大，需要按比例反补偿，
-   * 保证落地瞬间与目标预览的圆角逐像素一致。 */
+   * 圆角保持静态，由目标预览在落地后承接。 */
   buildFlightLayer(image, rect) {
     const flight = document.createElement("div");
     flight.className = "lora-detail-flight";
@@ -1036,17 +1035,23 @@ export class LoraLibraryView {
    * 同源同几何，重叠的一帧肉眼不可见，却保证任何亚像素误差都不会
    * 露出“消失再浮现”的缝隙，全程一镜到底。 */
   animateSharedPreview(from, to, { duration = 600, sourceImage = null, onfinish } = {}) {
+    if (window.__wfxReducedMotion?.() === true || document.hidden) {
+      onfinish?.();
+      return null;
+    }
     const plan = this.flightPlan(from, to, sourceImage);
     if (!plan || typeof Element.prototype.animate !== "function") {
       onfinish?.();
       return null;
     }
     const flight = this.buildFlightLayer(plan.image.cloneNode(false), plan.fromRect);
+    flight.style.borderRadius = `${plan.fromRadius}px`;
     flight.style.setProperty("--lora-flight-dur", `${duration}ms`);
     let settled = false;
     const settle = (interrupted = false) => {
       if (settled) return;
       settled = true;
+      if (!interrupted) Object.assign(flight.style, { borderRadius: plan.endRadius });
       onfinish?.();
       // 被 cancel 时动画效果立即失效，必须同步移除，避免飞行层闪回起点；
       // 自然结束时 fill:forwards 仍把飞行层钉在终点，下一帧移除最稳。
@@ -1055,8 +1060,8 @@ export class LoraLibraryView {
     };
     const animation = flight.animate(
       [
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: `${plan.fromRadius}px` },
-        { transform: plan.land, borderRadius: plan.endRadius },
+        { transform: "translate3d(0, 0, 0) scale(1, 1)" },
+        { transform: plan.land },
       ],
       { duration, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "forwards" }
     );
@@ -1068,27 +1073,33 @@ export class LoraLibraryView {
   /* 返航：详情预览 → 小卡片。轻起步、长滑翔回家，末段随飞行层整体淡出，
    * 融进缩略图，与开场构成对称的“取用—归还”闭环——同样无过冲无回弹。 */
   returnSharedPreview(from, to, { duration = 420, sourceImage = null, onfinish } = {}) {
+    if (window.__wfxReducedMotion?.() === true || document.hidden) {
+      onfinish?.();
+      return null;
+    }
     const plan = this.flightPlan(from, to, sourceImage);
     if (!plan || typeof Element.prototype.animate !== "function") {
       onfinish?.();
       return null;
     }
     const flight = this.buildFlightLayer(plan.image.cloneNode(false), plan.fromRect);
+    flight.style.borderRadius = `${plan.fromRadius}px`;
     flight.style.setProperty("--lora-flight-dur", `${duration}ms`);
     flight.style.willChange = "transform, opacity";
     let settled = false;
     const settle = (interrupted = false) => {
       if (settled) return;
       settled = true;
+      if (!interrupted) Object.assign(flight.style, { borderRadius: plan.endRadius });
       onfinish?.();
       if (interrupted) flight.remove();
       else requestAnimationFrame(() => flight.remove());
     };
     const animation = flight.animate(
       [
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: `${plan.fromRadius}px`, opacity: 1 },
-        { transform: plan.land, borderRadius: plan.endRadius, opacity: 1, offset: 0.7 },
-        { transform: plan.land, borderRadius: plan.endRadius, opacity: 0 },
+        { transform: "translate3d(0, 0, 0) scale(1, 1)", opacity: 1 },
+        { transform: plan.land, opacity: 1, offset: 0.7 },
+        { transform: plan.land, opacity: 0 },
       ],
       { duration, easing: "cubic-bezier(0.4, 0.06, 0.18, 1)", fill: "forwards" }
     );

@@ -1,0 +1,167 @@
+/* Shared last layer for the production UI and the standalone style sheet. */
+html[data-page-hidden="true"] *,
+html[data-page-hidden="true"] *::before,
+html[data-page-hidden="true"] *::after,
+html[data-hidden="true"] *,
+html[data-hidden="true"] *::before,
+html[data-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+html[data-motion="reduce"] {
+  --dur-fast: 0ms;
+  --dur: 0ms;
+  --dur-slow: 0ms;
+  --dur-scene: 0ms;
+  --dur-stroke: 0ms;
+  --dur-lift: 0ms;
+  --dur-glass: 0ms;
+  --shadow-2: 0 2px 8px rgba(0, 0, 0, .1);
+  --shadow-3: 0 8px 24px rgba(0, 0, 0, .16);
+}
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-motion="reduce"]::view-transition-old(root),
+html[data-motion="reduce"]::view-transition-new(root),
+html[data-motion="reduce"]::view-transition-group(root) { animation: none !important; }
+html[data-motion="reduce"] :is(
+  .app, .warmup-art, .warmup-seal, .view-motion-enter, .lora-market-card,
+  .wf-lift, .wf-bloom, .wf-stack, .card:hover, .section-card:hover,
+  .secret-row:hover, .model-row:hover, .diag-card:hover, .img-cell:hover,
+  .fav-cell:hover, .lora-market-card:hover, .lora-library-row:hover,
+  .brand:hover .brand-mark, .rail-item:active, .btn:active, .icon-btn:active,
+  .cell-btn:active, .cat-chip:active, .family-option:active,
+  .mode-switch button:active, .settings-nav button:active, .lab-button:active,
+  .img-cell:hover img, .fav-cell:hover .fav-thumb img
+) { transform: none !important; }
+html[data-motion="reduce"] :is(.app, .warmup-seal, .lora-market-card) { opacity: 1; }
+html[data-motion="reduce"] .warmup-art { clip-path: none; }
+html[data-motion="reduce"] :is(.wf-line-stroke, .warmup-art path, .warmup-art circle) {
+  stroke-dashoffset: 0 !important;
+  opacity: 1 !important;
+}
+html[data-motion="reduce"] .check input:checked + .box svg path { stroke-dashoffset: 0; }
+html[data-motion="reduce"] .rail-item:not([aria-current="page"]) .wf-nav-ring path {
+  stroke-dashoffset: 1 !important;
+  opacity: 0 !important;
+}
+html[data-motion="reduce"] :is(
+  .topbar, .rail, .modal, .toast, .gen-progress, .batch-bar,
+  .wizard-top, .wizard-rail, .wizard-foot, .wf-glass, .lora-drawer
+) { background-color: var(--paper); }
+html[data-motion="reduce"] .wf-develop-mask { clip-path: inset(0 0 0 100%); }
+html[data-motion="reduce"] .wfx-loading-ink::before { transform: none; opacity: .72; }
+html[data-motion="reduce"] .wfx-loading-seal { transform: none; opacity: 1; }
+html[data-motion="reduce"] :is(.lora-market-thumb, .lora-detail-preview)::before { display: none; }
+html[data-motion="reduce"] :is(.lora-market-thumb, .lora-detail-preview) img { transform: none; filter: none; }
+html[data-motion="reduce"] .lora-detail-overlay::before,
+html[data-motion="reduce"] :is(
+  .lora-detail-overlay, .lora-detail-overlay .modal,
+  .lora-detail-overlay .modal-head, .lora-detail-overlay .lora-detail-content,
+  .lora-detail-overlay .modal-foot
+) { opacity: 1; transform: none; filter: none; }
+html[data-motion="reduce"] .lora-detail-flight { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+    --dur-slow: 0ms;
+    --dur-scene: 0ms;
+    --dur-stroke: 0ms;
+    --dur-lift: 0ms;
+    --dur-glass: 0ms;
+    --shadow-2: 0 2px 8px rgba(0, 0, 0, .1);
+    --shadow-3: 0 8px 24px rgba(0, 0, 0, .16);
+  }
+  html:not([data-motion="full"]) *,
+  html:not([data-motion="full"]) *::before,
+  html:not([data-motion="full"]) *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html:not([data-motion="full"])::view-transition-old(root),
+  html:not([data-motion="full"])::view-transition-new(root),
+  html:not([data-motion="full"])::view-transition-group(root) { animation: none !important; }
+  html:not([data-motion="full"]) :is(
+    .app, .warmup-art, .warmup-seal, .view-motion-enter, .lora-market-card,
+    .wf-lift, .wf-bloom, .wf-stack, .card:hover, .section-card:hover,
+    .secret-row:hover, .model-row:hover, .diag-card:hover, .img-cell:hover,
+    .fav-cell:hover, .lora-market-card:hover, .lora-library-row:hover,
+    .brand:hover .brand-mark, .rail-item:active, .btn:active, .icon-btn:active,
+    .cell-btn:active, .cat-chip:active, .family-option:active,
+    .mode-switch button:active, .settings-nav button:active, .lab-button:active,
+    .img-cell:hover img, .fav-cell:hover .fav-thumb img
+  ) { transform: none !important; }
+  html:not([data-motion="full"]) :is(.app, .warmup-seal, .lora-market-card) { opacity: 1; }
+  html:not([data-motion="full"]) .warmup-art { clip-path: none; }
+  html:not([data-motion="full"]) :is(.wf-line-stroke, .warmup-art path, .warmup-art circle) {
+    stroke-dashoffset: 0 !important;
+    opacity: 1 !important;
+  }
+  html:not([data-motion="full"]) .check input:checked + .box svg path { stroke-dashoffset: 0; }
+  html:not([data-motion="full"]) .rail-item:not([aria-current="page"]) .wf-nav-ring path {
+    stroke-dashoffset: 1 !important;
+    opacity: 0 !important;
+  }
+  html:not([data-motion="full"]) :is(
+    .topbar, .rail, .modal, .toast, .gen-progress, .batch-bar,
+    .wizard-top, .wizard-rail, .wizard-foot, .wf-glass, .lora-drawer
+  ) { background-color: var(--paper); }
+  html:not([data-motion="full"]) .wf-develop-mask { clip-path: inset(0 0 0 100%); }
+  html:not([data-motion="full"]) .wfx-loading-ink::before { transform: none; opacity: .72; }
+  html:not([data-motion="full"]) .wfx-loading-seal { transform: none; opacity: 1; }
+  html:not([data-motion="full"]) :is(.lora-market-thumb, .lora-detail-preview)::before { display: none; }
+  html:not([data-motion="full"]) :is(.lora-market-thumb, .lora-detail-preview) img { transform: none; filter: none; }
+  html:not([data-motion="full"]) .lora-detail-overlay::before,
+  html:not([data-motion="full"]) :is(
+    .lora-detail-overlay, .lora-detail-overlay .modal,
+    .lora-detail-overlay .modal-head, .lora-detail-overlay .lora-detail-content,
+    .lora-detail-overlay .modal-foot
+  ) { opacity: 1; transform: none; filter: none; }
+  html:not([data-motion="full"]) .lora-detail-flight { display: none; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  *, *::before, *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  .topbar, .rail, .modal, .toast, .gen-progress, .batch-bar, .wizard-top,
+  .wizard-rail, .wizard-foot, .wf-glass, .lora-drawer { background-color: var(--paper); }
+}
+
+@media (prefers-contrast: more) {
+  :root { --paper-grain: none; --paper-grain-opacity: 0; --paper-edge: var(--ink); --glass-border: var(--ink); }
+  .topbar, .rail, .gen-panel, .card, .section-card, .modal, .toast,
+  .input, .select, .textarea, .wf-paper, .wf-glass { border-color: var(--ink); }
+  .mode-switch-thumb { border-color: var(--ink-soft); box-shadow: none; }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --paper: Canvas;
+    --paper-2: Canvas;
+    --paper-grain: none;
+    --paper-grain-opacity: 0;
+    --ink: CanvasText;
+    --ink-soft: CanvasText;
+    --pencil: CanvasText;
+    --paper-edge: CanvasText;
+    --pen-rose: Highlight;
+    --pen-gold: CanvasText;
+    --pen-green: CanvasText;
+  }
+  .wf-paper, .wf-glass, .topbar, .rail, .modal, .toast { background: Canvas; color: CanvasText; border-color: CanvasText; }
+  .wf-paper::before, .wf-glass-3::before, body::before { display: none !important; }
+  .wf-line-stroke { stroke: currentColor; }
+  .wf-nav-ring path { stroke: Highlight; }
+  .btn, .input, .select, .textarea { border-color: ButtonText; }
+}

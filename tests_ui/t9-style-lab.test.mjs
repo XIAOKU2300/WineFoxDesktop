@@ -91,7 +91,7 @@ test("T9 adds a complete local style lab without loading it in production", asyn
     assert.ok(await source(file), `missing ${file}`);
   }
   for (const file of ["desktop_ui/index.html", "desktop_ui/js/app.js"]) {
-    assert.doesNotMatch(await source(file), /style_lab|css\/materials\.css|(?:js|css)\/line-art\./);
+    assert.doesNotMatch(await source(file), /style_lab/);
   }
   const resources = [...lab.matchAll(/\b(?:src|href)\s*=\s*["']([^"']+)["']/g)];
   assert.ok(resources.length > 0, "the lab must load its local assets");
@@ -169,15 +169,22 @@ test("T9 CSS keyframes animate only compositor and stroke properties", async () 
 test("T9 reduced motion removes animation and blur while hidden pages pause waiting strokes", async () => {
   const materials = await source("desktop_ui/css/materials.css");
   const lines = await source("desktop_ui/css/line-art.css");
-  for (const [name, css] of [["materials", materials], ["lines", lines]]) {
+  const accessibility = await source("desktop_ui/css/accessibility.css");
+  for (const [name, css] of [["materials", materials], ["lines", lines], ["accessibility", accessibility]]) {
     assert.ok(css, `missing ${name}`);
-    assert.match(css, /prefers-reduced-motion\s*:\s*reduce/);
-    assert.match(css, /data-motion\s*=\s*["']?reduce/);
-    assert.match(css, /animation\s*:\s*none\s*!important/);
   }
-  assert.match(materials, /backdrop-filter\s*:\s*none\s*!important/);
-  assert.match(lines, /data-page-hidden\s*=\s*["']?true/);
-  assert.match(lines, /animation-play-state\s*:\s*paused/);
+  assert.match(accessibility, /prefers-reduced-motion\s*:\s*reduce/);
+  assert.match(accessibility, /data-motion\s*=\s*["']?reduce/);
+  assert.match(accessibility, /animation\s*:\s*none\s*!important/);
+  assert.match(accessibility, /backdrop-filter\s*:\s*none\s*!important/);
+  assert.match(accessibility, /data-page-hidden\s*=\s*["']?true/);
+  assert.match(accessibility, /animation-play-state\s*:\s*paused/);
+  for (const entry of ["desktop_ui/index.html", "desktop_ui/dev/style_lab.html"]) {
+    const html = await source(entry);
+    assert.match(html, /accessibility\.css/);
+    assert.ok(html.lastIndexOf("accessibility.css") > html.lastIndexOf("line-art.css"),
+      `${entry} loads centralized accessibility after shared art`);
+  }
   assert.match(lines, /\.wf-line-waiting/);
   assert.match(lines, /stroke-dasharray\s*:\s*1(?:\s|;|})/);
 });

@@ -199,7 +199,11 @@ export function toast(msg, kind = "ok", ms = 3200) {
   if (!toastRegion) return;
   const icons = { ok: "check", err: "warn", warn: "warn", info: "info" };
   const node = el("div", { class: "toast " + kind, role: kind === "err" ? "alert" : "status" }, [
-    el("span", { class: "t-ico" }, [ic(icons[kind] || "info")]),
+    el("span", { class: "t-ico" }, [
+      ((kind === "ok" || kind === "err") && window.WineFoxLineArt?.create(
+        kind === "ok" ? "check" : "cross", { className: "wf-line-replay" },
+      )) || ic(icons[kind] || "info"),
+    ]),
     el("span", { class: "t-msg" }, msg),
   ]);
   node.style.setProperty("--toast-ms", ms + "ms");

@@ -1,16 +1,4 @@
-/* Art direction and motion layer. All movement stays on transform and opacity. */
-body::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgba(73, 106, 112, .025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(73, 106, 112, .025) 1px, transparent 1px);
-  background-size: 32px 32px;
-  opacity: .55;
-}
-
+/* Pen, lift, bloom, stack and develop. Materials remain static while moving. */
 .warmup-root {
   position: fixed;
   inset: 0;
@@ -19,21 +7,22 @@ body::before {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: var(--canvas);
-  color: var(--muted);
+  background: var(--paper);
+  color: var(--ink-soft);
   opacity: 1;
-  transition: opacity 260ms ease, visibility 260ms;
+  transition: opacity 180ms var(--ease-pen);
 }
 .ui-ready .warmup-root { opacity: 0; visibility: hidden; pointer-events: none; }
 .warmup-root p { margin-top: 18px; font-size: var(--fs-sm); }
-.warmup-art { position: relative; width: min(320px, 66vw); color: var(--aizome); }
+.warmup-art { position: relative; width: min(320px, 66vw); color: var(--ink-soft); animation: paperUnfold 360ms var(--ease-pen) both; }
 .warmup-art svg { width: 100%; overflow: visible; }
 .warmup-art path, .warmup-art circle { stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.warmup-art .moon { stroke: var(--accent); stroke-width: 1.25; stroke-dasharray: 126; stroke-dashoffset: 126; animation: inkDraw 900ms 120ms var(--ease-out) forwards; }
-.warmup-art .mountain { stroke-width: 1.15; stroke-dasharray: 360; stroke-dashoffset: 360; animation: inkDraw 1100ms 260ms var(--ease-out) forwards; }
-.warmup-art .near { opacity: .58; animation-delay: 400ms; }
-.warmup-art .tail { stroke: var(--primary); stroke-width: 1.8; stroke-dasharray: 360; stroke-dashoffset: 360; animation: inkDraw 1250ms 480ms var(--ease-out) forwards; }
-.warmup-art .horizon { opacity: .42; stroke-width: .8; stroke-dasharray: 260; stroke-dashoffset: 260; animation: inkDraw 900ms 600ms var(--ease-out) forwards; }
+.warmup-art .moon { stroke: var(--pen-gold); stroke-width: var(--stroke-fine); stroke-dasharray: 1; stroke-dashoffset: 1; animation: inkDraw 620ms 60ms var(--ease-pen) forwards; }
+.warmup-art .mountain { stroke-width: var(--stroke-fine); stroke-dasharray: 1; stroke-dashoffset: 1; animation: inkDraw 640ms 150ms var(--ease-pen) forwards; }
+.warmup-art .near { opacity: .58; animation-delay: 240ms; }
+.warmup-art .tail { stroke: var(--pen-rose); stroke-width: var(--stroke-bold); stroke-dasharray: 1; stroke-dashoffset: 1; animation: inkDraw 760ms 320ms var(--ease-pen) forwards; }
+.warmup-art .horizon { opacity: .42; stroke-width: var(--stroke-hair); stroke-dasharray: 1; stroke-dashoffset: 1; animation: inkDraw 620ms 420ms var(--ease-pen) forwards; }
+.warmup-art .wf-line-stroke { animation: wf-ink-draw 760ms var(--ease-pen) calc(var(--wf-stroke-order, 0) * 80ms) both; }
 .warmup-seal {
   position: absolute;
   right: 5%;
@@ -41,46 +30,28 @@ body::before {
   width: 44px;
   height: 44px;
   opacity: 0;
-  transform: scale(.86) rotate(-4deg);
-  animation: sealArrive 420ms 980ms var(--ease-out) forwards;
+  transform: scale(.98);
+  animation: sealArrive 280ms 820ms var(--ease-pen) forwards;
 }
 .warmup-seal img { width: 100%; height: 100%; display: block; }
 
-.app { opacity: 0; transform: translateY(5px); }
-.ui-ready .app { animation: appArrive var(--dur-scene) var(--ease-out) forwards; }
-.topbar { position: relative; box-shadow: 0 1px 0 var(--hairline); }
-.topbar::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: -1px;
-  width: 136px;
-  height: 1px;
-  background: var(--primary);
-  transform-origin: left;
-  animation: lineReveal 720ms 160ms var(--ease-out) both;
-}
-.brand-mark { transition: color var(--dur) var(--ease), transform var(--dur-slow) var(--ease-out); }
-.brand:hover .brand-mark { color: var(--aizome); transform: rotate(-3deg) scale(1.035); }
+.app { opacity: 0; }
+.ui-ready .app { animation: appArrive var(--dur-glass) var(--ease-pen) forwards; }
+.brand-mark { transition: transform var(--dur-lift) var(--ease-pen); }
+.brand:hover .brand-mark { transform: rotate(-0.3deg) scale(1.02); }
 .brand-name { font-family: var(--font-display); font-weight: 600; letter-spacing: 0; }
 .brand-name em { color: var(--primary); }
 
-.rail { position: relative; }
-.rail::after {
-  content: "";
-  position: absolute;
-  right: -1px;
-  top: 24px;
-  bottom: 24px;
-  width: 1px;
-  background: linear-gradient(transparent, var(--aizome), transparent);
-  opacity: .18;
+.rail-item { overflow: hidden; transition: transform var(--dur-lift) var(--ease-pen); }
+.rail-item:hover { text-decoration: none; }
+.rail-item:active { transform: translateY(1px); transition-duration: 80ms; }
+.rail-item .wf-nav-ring path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  transition: stroke-dashoffset var(--dur-stroke) var(--ease-pen), opacity var(--dur-fast) var(--ease-pen);
 }
-.rail-item { overflow: hidden; transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur) var(--ease-out); }
-.rail-item:hover { transform: translateX(2px); text-decoration: none; }
-.rail-item:active { transform: translateX(1px) scale(.985); transition-duration: 80ms; }
-.rail-item[aria-current="page"]::before { transform-origin: center; animation: navInk 340ms var(--ease-out) both; }
-.rail-item[aria-current="page"] svg { animation: iconSettle 360ms var(--ease-out); }
+.rail-item[aria-current="page"] .wf-nav-ring path { stroke-dashoffset: 0; opacity: 1; }
 .rail-signature {
   width: 34px;
   height: 34px;
@@ -90,25 +61,13 @@ body::before {
 
 .h1, .h2 { font-family: var(--font-display); font-weight: 600; letter-spacing: 0; }
 .view-head { position: relative; padding-bottom: var(--sp-3); }
-.view-head::after { content: ""; position: absolute; left: 0; bottom: 0; width: 44px; height: 1px; background: var(--primary); }
-
-.view-motion-enter { animation: sceneEnter 360ms var(--ease-out) both; }
-.view-motion-enter > .view-head,
-.view-motion-enter .gen > :nth-child(1),
-.view-motion-enter .gen > :nth-child(2),
-.view-motion-enter .gen > :nth-child(3),
-.view-motion-enter > :not(.view-head) {
-  animation: contentArrive 360ms var(--ease-out) both;
-}
-.view-motion-enter .gen > :nth-child(1) { animation-delay: 28ms; }
-.view-motion-enter .gen > :nth-child(2) { animation-delay: 62ms; }
-.view-motion-enter .gen > :nth-child(3) { animation-delay: 96ms; }
-.view-motion-enter > :not(.view-head) { animation-delay: 42ms; }
+.view-motion-enter { animation: sceneEnter 360ms var(--ease-pen) both; }
+.view-motion-enter .wf-title-line .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
 
 /* 收藏/历史卡片的轻上浮手感，作为全局卡片交互标准。 */
 .gen-panel, .card, .section-card, .secret-row, .model-row, .diag-card,
 .lora-market-card, .lora-library-row, .img-cell, .fav-cell {
-  transition: transform var(--card-motion) var(--ease-out), box-shadow var(--card-motion) var(--ease-out), border-color 180ms ease, background 180ms ease;
+  transition: transform var(--dur-lift) var(--ease-pen);
 }
 .gen-panel { box-shadow: var(--shadow-1); }
 .gen-center { border-color: rgba(73, 106, 112, .22); box-shadow: var(--shadow-2); }
@@ -125,33 +84,27 @@ body::before {
 }
 .gen-panel:hover { border-color: var(--border-strong); }
 .panel-head { position: relative; }
-.panel-head::after { content: ""; position: absolute; left: var(--sp-4); bottom: -1px; width: 24px; height: 1px; background: var(--primary); opacity: .75; }
 
 .btn:active, .icon-btn:active, .cell-btn:active, .cat-chip:active, .family-option:active, .mode-switch button:active, .settings-nav button:active {
-  transform: scale(.965);
+  transform: translateY(1px) scale(.99);
   transition-duration: 80ms;
 }
 .btn-primary { position: relative; overflow: hidden; }
-.btn-primary::after { content: ""; position: absolute; inset: 0; background: rgba(255,255,255,.16); transform: translateX(-105%) skewX(-14deg); transition: transform 420ms var(--ease-out); }
-.btn-primary:hover::after { transform: translateX(105%) skewX(-14deg); }
+.input:focus, .select:focus, .textarea:focus { transform: none; }
+.check .box svg path { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.check input:checked + .box svg path { animation: inkDraw var(--dur-stroke) var(--ease-pen) both; }
+.switch .track::after { transition: transform var(--dur-lift) var(--ease-pen); }
+.conn { transition: transform var(--dur-lift) var(--ease-pen); }
+.conn.warn .dot { animation: statusBreathe 2.2s var(--ease-in-out) infinite; }
+.rail-count { animation: countArrive 220ms var(--ease-pen); }
+.canvas-placeholder svg { animation: placeholderInk var(--dur-stroke) var(--ease-pen) both; }
+.canvas-area.dragover { animation: dropInvite var(--dur-glass) var(--ease-pen) both; }
+.canvas-img { animation: imageDevelop 620ms var(--ease-pen); }
+.gen-progress { animation: materialize var(--dur-glass) var(--ease-pen); }
+.progress.indeterminate > i { animation-timing-function: var(--ease-pen); }
 
-.input:focus, .select:focus, .textarea:focus { transform: translateY(-1px); }
-.check input:checked + .box svg { animation: checkSettle 260ms var(--ease-out); }
-.switch input:checked + .track::after { animation: switchSettle 300ms var(--ease-out); }
-.family-option[aria-pressed="true"], .cat-chip[aria-pressed="true"], .cat-chip[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--primary); }
-
-.conn { transition: color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease-out); }
-.conn:hover { transform: translateY(-1px); }
-.conn.warn .dot { animation: statusBreathe 1.8s ease-in-out infinite; }
-.rail-count { animation: countArrive 280ms var(--ease-out); }
-.canvas-placeholder svg { animation: placeholderInk 700ms 180ms var(--ease-out) both; }
-.canvas-area.dragover { animation: dropInvite 900ms ease-in-out infinite alternate; }
-.canvas-img { animation: imageDevelop 620ms var(--ease-out); }
-.gen-progress { animation: materialize 360ms var(--ease-out); }
-.progress.indeterminate > i { animation-timing-function: var(--ease-out); }
-
-.img-grid > * { animation: itemArrive 460ms cubic-bezier(.22, 1, .36, 1) both; }
-.model-list > *, .diag-grid > *, .settings-main > * { animation: itemArrive 420ms cubic-bezier(.22, 1, .36, 1) both; }
+.img-grid > * { animation: itemArrive 360ms var(--ease-pen) both; }
+.model-list > *, .diag-grid > *, .settings-main > * { animation: itemArrive 360ms var(--ease-pen) both; }
 /* 设置分区切换时卡片重新插入 DOM，动效随之重放 —— 与模型/诊断列表一致 */
 .settings-main > :nth-child(2) { animation-delay: 60ms; }
 .settings-main > :nth-child(n+3) { animation-delay: 110ms; }
@@ -161,33 +114,36 @@ body::before {
 .img-grid > :nth-child(3) { animation-delay: 120ms; }
 .img-grid > :nth-child(4) { animation-delay: 180ms; }
 .img-grid > :nth-child(n+5) { animation-delay: 220ms; }
-.toast { animation: toastIn 460ms cubic-bezier(.22, 1, .36, 1); }
-.modal { transform-origin: 50% 42%; animation: modalMaterialize 360ms var(--ease-out); }
+.toast { animation: toastMaterialize var(--dur-glass) var(--ease-pen); }
+.toast.leave { animation: toastOut 180ms var(--ease-in) forwards; }
+.toast .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.modal { transform-origin: 50% 42%; animation: modalMaterialize var(--dur-glass) var(--ease-pen); }
 
 ::view-transition-old(root) { animation: themeOld 180ms ease-in both; }
-::view-transition-new(root) { animation: themeNew 360ms var(--ease-out) both; }
+::view-transition-new(root) { animation: themeNew 360ms var(--ease-pen) both; }
 
+@keyframes paperUnfold { from { opacity: .2; clip-path: inset(0 48% 0 48%); } to { opacity: 1; clip-path: inset(0); } }
 @keyframes inkDraw { to { stroke-dashoffset: 0; } }
 @keyframes sealArrive { to { opacity: 1; transform: none; } }
-@keyframes appArrive { to { opacity: 1; transform: none; } }
+@keyframes appArrive { to { opacity: 1; } }
 @keyframes lineReveal { from { transform: scaleX(0); } }
 @keyframes navInk { from { transform: scaleY(.2); opacity: 0; } }
 @keyframes iconSettle { from { transform: translateX(-3px); opacity: .45; } }
-@keyframes sceneEnter { from { opacity: 0; transform: translateY(10px); } }
+@keyframes sceneEnter { from { opacity: 0; transform: translateY(12px) rotate(.15deg); } to { opacity: 1; transform: none; } }
 @keyframes contentArrive { from { opacity: 0; transform: translateY(12px); } }
-@keyframes checkSettle { from { opacity: 0; transform: scale(.5) rotate(-8deg); } }
-@keyframes switchSettle { 45% { transform: translateX(15px) scale(.92); } }
-@keyframes statusBreathe { 50% { opacity: .45; transform: scale(.72); } }
+@keyframes checkSettle { from { opacity: 0; transform: scale(.98); } }
+@keyframes switchSettle { from { opacity: .65; } }
+@keyframes statusBreathe { 50% { opacity: .45; transform: scale(1.2); } }
 @keyframes countArrive { from { opacity: 0; transform: scale(.72); } }
-@keyframes placeholderInk { from { opacity: 0; transform: translateY(5px); } }
-@keyframes dropInvite { to { border-color: var(--primary); box-shadow: inset 0 0 0 2px var(--primary-soft-2); } }
-@keyframes imageDevelop { from { opacity: 0; transform: scale(.985); filter: saturate(.5); } }
-@keyframes materialize { from { opacity: 0; transform: translateY(12px) scale(.99); backdrop-filter: blur(0); } }
-@keyframes itemArrive { from { opacity: 0; transform: translateY(12px) scale(.99); } }
-@keyframes toastMaterialize { from { opacity: 0; transform: translateX(14px) scale(.985); backdrop-filter: blur(0); } }
-@keyframes modalMaterialize { from { opacity: 0; transform: translateY(12px) scale(.98); backdrop-filter: blur(0); } }
+@keyframes placeholderInk { from { opacity: 0; } }
+@keyframes dropInvite { from { opacity: .75; transform: scale(.995); } }
+@keyframes imageDevelop { from { opacity: .45; clip-path: inset(0 0 0 100%); } to { opacity: 1; clip-path: inset(0); } }
+@keyframes materialize { from { opacity: 0; transform: scale(.98); } }
+@keyframes itemArrive { from { opacity: 0; transform: translateY(12px) rotate(.1deg); } }
+@keyframes toastMaterialize { from { opacity: 0; transform: scale(.98); } }
+@keyframes modalMaterialize { from { opacity: 0; transform: scale(.98); } }
 @keyframes themeOld { to { opacity: 0; } }
-@keyframes themeNew { from { opacity: 0; } }
+@keyframes themeNew { from { opacity: .7; clip-path: polygon(0 0, 0 0, 0 0, 0 0); } to { opacity: 1; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); } }
 
 /* 生成等待艺术装置 / 进度卡 / 收藏反馈 */
 @keyframes gwSpin { to { transform: rotate(360deg); } }
@@ -196,19 +152,3 @@ body::before {
 @keyframes gpDot { 0%, 100% { transform: translateY(0); opacity: .35; } 35% { transform: translateY(-3px); opacity: 1; } }
 @keyframes gpShimmer { to { transform: translateX(120%); } }
 @keyframes favPop { 0% { transform: scale(1); } 38% { transform: scale(1.32); } 70% { transform: scale(.94); } 100% { transform: scale(1); } }
-
-@media (prefers-reduced-transparency: reduce) {
-  .topbar, .rail, .gen-progress, .modal, .toast { background: var(--surface); backdrop-filter: none; }
-}
-@media (prefers-contrast: more) {
-  .topbar, .rail, .gen-panel, .card, .section-card { border-color: var(--text-2); }
-  .mode-switch-thumb { border-color: var(--text-2); box-shadow: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  body::before, .rail::after, .btn-primary::after { display: none; }
-  .app { opacity: 1; transform: none; }
-  .view-motion-enter, .view-motion-enter *, .img-grid > *, .model-list > *, .diag-grid > *, .settings-main > * { animation: none !important; }
-  .mode-switch-thumb { transition-duration: 0ms; }
-  .gen-wait-art .gw-halo, .gen-wait-art .gw-orbit, .gen-wait-art .gw-core, .gp-dots i, .progress > i::after { animation: none !important; }
-  .preview-overlay, .preview-overlay .modal { transition-duration: 0ms; }
-}

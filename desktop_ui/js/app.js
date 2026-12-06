@@ -13,6 +13,7 @@ import { SettingsView } from "./views/settings.js";
 import { DiagnosticsView } from "./views/diagnostics.js";
 import { LabView } from "./views/lab.js";
 import { Wizard } from "./views/wizard.js";
+import { navRing, startDecorations } from "./decorations.js";
 
 const ROUTES = [
   { id: "generate", label: "生成", icon: "gen", ctor: GenerateView },
@@ -63,6 +64,7 @@ function buildRail() {
       "aria-current": parseRoute() === route.id ? "page" : undefined,
       title: route.label,
     }, [ic(route.icon), el("span", { class: "rail-label" }, esc(route.label))]);
+    link.append(navRing());
     if (route.id === "generate") {
       link.append(el("span", { class: "rail-count", id: "rail-jobs", hidden: true }, "0"));
     }
@@ -271,7 +273,7 @@ function bindConnectionRetry() {
  *   勾选（默认）→ 跟随系统 prefers-reduced-motion，且低配设备（≤4 核或 ≤4GB）
  *                 自动启用全套性能优化——这是老机器最直接的效果改变；
  *   取消勾选   → 强制完整动画（html[data-motion=full]），无视系统设置。
- * 生效载体是 <html data-motion>，CSS 性能套装见 tokens.css。 */
+ * 生效载体是 <html data-motion>，CSS 性能套装见 accessibility.css。 */
 function isLowPowerDevice() {
   try {
     const mem = navigator.deviceMemory || navigator.deviceMemory === 0 ? navigator.deviceMemory : Infinity;
@@ -430,7 +432,7 @@ function bindJobTally() {
     const count = value.queued + value.running;
     badge.hidden = count === 0;
     badge.textContent = String(count);
-    if (count) badge.animate?.(
+    if (count && !window.__wfxReducedMotion?.() && !document.hidden) badge.animate?.(
       [{ transform: "scale(.8)", opacity: .5 }, { transform: "none", opacity: 1 }],
       { duration: 260, easing: "cubic-bezier(.16,1,.3,1)" },
     );
@@ -449,6 +451,7 @@ async function boot() {
     if (event.target instanceof HTMLImageElement) event.preventDefault();
   });
   bindTheme();
+  startDecorations();
   bindConnectionRetry();
   bindLogoDebug();
   buildRail();

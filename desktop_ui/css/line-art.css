@@ -53,10 +53,6 @@
     calc(var(--wf-stroke-offset, 0ms) + var(--wf-stroke-order, 0) * 130ms) infinite both;
 }
 
-html[data-page-hidden="true"] .wf-line-stroke {
-  animation-play-state: paused !important;
-}
-
 @keyframes wf-ink-draw {
   from { stroke-dashoffset: 1; }
   to { stroke-dashoffset: 0; }
@@ -67,24 +63,4 @@ html[data-page-hidden="true"] .wf-line-stroke {
   20% { opacity: 1; }
   52%, 83% { stroke-dashoffset: 0; opacity: 1; }
   100% { stroke-dashoffset: 0; opacity: 0; }
-}
-
-html[data-motion="reduce"] .wf-line-art,
-html[data-motion="reduce"] .wf-line-stroke {
-  animation: none !important;
-  transition: none !important;
-  transform: none !important;
-  stroke-dashoffset: 0 !important;
-  opacity: 1 !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-motion="full"]) .wf-line-art,
-  html:not([data-motion="full"]) .wf-line-stroke {
-    animation: none !important;
-    transition: none !important;
-    transform: none !important;
-    stroke-dashoffset: 0 !important;
-    opacity: 1 !important;
-  }
 }
