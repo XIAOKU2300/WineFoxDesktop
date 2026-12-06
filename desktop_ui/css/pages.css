@@ -1142,13 +1142,13 @@
   border-radius: var(--r-md);
   background: var(--surface);
 }
-/* ================= LoRA 搜索卡片 · 从容入场（逐张缓慢浮现，气口舒展） ================= */
+/* LoRA search results arrive as a short stack of paper cards. */
 .lora-market-card {
   position: relative;
   overflow: hidden;
   opacity: 0;
-  transform: translateY(18px) scale(.99);
-  animation: loraResultEnter 440ms cubic-bezier(.34, .95, .32, 1) both;
+  transform: translateY(12px) rotate(.2deg);
+  animation: loraResultEnter 360ms var(--ease-pen) both;
   transition: transform 220ms var(--ease-out);
 }
 .lora-market-card:hover {
@@ -1163,8 +1163,8 @@
   transition-duration: 120ms;
 }
 @keyframes loraResultEnter {
-  from { opacity: 0; transform: translateY(18px) scale(.99); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(12px) rotate(.2deg); }
+  to { opacity: 1; transform: none; }
 }
 
 .lora-market-thumb,
@@ -1173,13 +1173,13 @@
   overflow: hidden;
   isolation: isolate;
   border-radius: var(--r-md);
-  background: linear-gradient(145deg, var(--surface-2), var(--surface));
+  background: var(--paper-2);
   box-shadow: 0 10px 26px -22px rgba(0, 0, 0, .6);
   transition: transform 240ms var(--ease-out);
 }
 .lora-market-thumb::before,
 .lora-detail-preview::before {
-  content: "";
+  content: none;
   position: absolute;
   inset: -30% -70%;
   z-index: 1;
@@ -1212,26 +1212,24 @@
 .lora-library-thumb.is-loading,
 .lora-market-thumb.is-loading,
 .lora-detail-preview.is-loading {
-  background: linear-gradient(110deg, var(--surface-2) 18%, color-mix(in srgb, var(--primary-soft-2) 70%, var(--surface-2)) 42%, var(--surface-2) 66%);
-  background-size: 220% 100%;
-  animation: loraPreviewLoading 1.55s ease-in-out infinite;
+  background: var(--paper-2);
+  animation: none;
 }
 .lora-library-thumb.is-loading::after,
 .lora-market-thumb.is-loading::after,
 .lora-detail-preview.is-loading::after {
-  opacity: .92;
-  border-color: color-mix(in srgb, var(--aizome) 34%, var(--border));
-  background: linear-gradient(108deg, transparent 34%, color-mix(in srgb, #fff 18%, transparent) 49%, transparent 64%);
-  background-size: 220% 100%;
-  animation: loraPreviewShimmer 1.25s ease-in-out infinite;
-}
-@keyframes loraPreviewLoading {
-  0%, 100% { opacity: .72; }
-  50% { opacity: 1; }
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  border-color: var(--paper-edge);
+  background: repeating-linear-gradient(-35deg, transparent 0 5px, color-mix(in srgb, var(--pencil) 24%, transparent) 5px 6px);
+  animation: loraPreviewShimmer 1.25s var(--ease-pen) infinite;
 }
 @keyframes loraPreviewShimmer {
-  0%, 100% { opacity: .4; }
-  50% { opacity: .8; }
+  0% { clip-path: inset(0 100% 0 0); }
+  75%, 100% { clip-path: inset(0); }
 }
 @media (hover: hover) and (pointer: fine) {
   .lora-card-open:hover .lora-market-thumb:not(.is-loading),
@@ -1363,9 +1361,7 @@
   transition-duration: 160ms;
   transition-delay: 0ms;
 }
-/* 飞行层：一张纸页般轻的克隆图。无描边、无逐帧阴影——深度感由遮罩渐暗、
- * 面板静态阴影（随面板淡入）与这一抹墨晕共同承担；除圆角反补偿外全部
- * 走 transform/opacity，合成器独占，零逐帧重绘。 */
+/* Shared-image flight animates transform/opacity; its paper edge stays static. */
 .lora-detail-flight {
   display: block;
   box-sizing: border-box;
@@ -1378,7 +1374,7 @@
   z-index: 2;
   pointer-events: none;
   border-radius: inherit;
-  background: radial-gradient(130% 130% at 50% 40%, transparent 60%, color-mix(in srgb, var(--primary) 10%, transparent) 100%);
+  border: 2px solid var(--paper-edge);
   animation: loraFlightInk var(--lora-flight-dur, 520ms) var(--ease-out) both;
 }
 @keyframes loraFlightInk {
@@ -1473,6 +1469,24 @@
 .lora-match-results .lora-results-state { min-height: 250px; border: 0; border-radius: 0; }
 .lora-match-row { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: start; gap: var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--hairline); }
 .lora-match-score { min-height: 30px; display: grid; place-items: center; padding: 4px; border: 1px solid var(--primary); border-radius: var(--r-sm); background: var(--primary-soft); color: var(--primary); font-size: var(--fs-xs); font-weight: 650; font-variant-numeric: tabular-nums; }
+.lora-toolbar, .lora-discover-form, .lora-match-controls {
+  border: 0;
+  border-bottom: 1px solid var(--rule-line);
+  border-radius: 0;
+  background: var(--paper);
+}
+.lora-library-rows, .lora-market-card { border-radius: 4px; border-color: var(--paper-edge); background: var(--paper); }
+.lora-library-row { border-bottom-color: var(--rule-line); }
+.lora-market-thumb, .lora-library-thumb { border: 3px solid var(--paper-2); border-radius: 3px; }
+.lora-market-card:nth-child(n+9) { animation-delay: 0ms !important; }
+.lora-detail-overlay .modal {
+  background: var(--glass-2-bg);
+  border-color: var(--glass-border);
+  -webkit-backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+  backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+}
+.lora-detail-fact { border: 0; border-bottom: 1px solid var(--rule-line); border-radius: 0; background: transparent; }
+.lora-results-state .wf-empty-art { flex: none; }
 
 @media (max-width: 900px) {
   .lora-pane-heading { align-items: flex-start; flex-direction: column; }

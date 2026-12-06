@@ -6,6 +6,7 @@ import { api, loraPreviewUrl } from "../api.js";
 import { store } from "../store.js";
 import { ensureAdultConsent as ensureR18Consent } from "../adult-consent.js";
 import { CharacterLibrary } from "../character-library.js";
+import { decorativeLine } from "../paper-art.js";
 
 function formatLoraDownloadError(error) {
   const message = String(error?.message || error || "LoRA 下载失败").trim();
@@ -355,7 +356,7 @@ export class LoraLibraryView {
   }
 
   empty(title, desc, actionLabel = "", tab = "") {
-    const node = el("div", { class: "empty lora-empty-state" }, [ic("model"), el("div", { class: "empty-title" }, title), el("div", { class: "empty-desc" }, desc)]);
+    const node = el("div", { class: "empty lora-empty-state" }, [ic("model"), decorativeLine("empty", "wf-empty-art wf-ink"), el("div", { class: "empty-title" }, title), el("div", { class: "empty-desc" }, desc)]);
     if (actionLabel && tab) node.append(el("button", { class: "btn btn-primary btn-sm", type: "button", dataset: { loraTab: tab } }, actionLabel));
     return node;
   }
@@ -730,7 +731,7 @@ export class LoraLibraryView {
       const detail = this.onlineHasSearched
         ? (this.onlineErrors.length ? "至少一个来源请求失败；可重试或在设置中配置代理。" : "可换用英文角色名、LoRA 原名，或切换模型族后重试。")
         : "支持中文别称、英文角色名和 LoRA 原名。";
-      nodes.push(el("div", { class: "lora-results-state" }, [ic("search"), el("b", {}, title), el("span", {}, detail)]));
+      nodes.push(el("div", { class: "lora-results-state" }, [ic("search"), decorativeLine("empty", "wf-empty-art wf-ink"), el("b", {}, title), el("span", {}, detail)]));
       return nodes;
     }
     nodes.push(...this.onlineResults.map((item, index) => this.onlineResultRow(item, index)));
@@ -1308,7 +1309,7 @@ export class LoraLibraryView {
   renderMatchResults() {
     if (this.previewBusy) return [loadingState("正在匹配本地 LoRA", { compact: true })];
     if (this.matchError) return [this.empty("匹配失败", this.matchError)];
-    if (this.matchResults === null) return [el("div", { class: "lora-results-state" }, [ic("wand"), el("b", {}, "等待测试"), el("span", {}, "输入一段实际提示词，查看别名、触发词和连接词是否正确命中。")])];
+    if (this.matchResults === null) return [el("div", { class: "lora-results-state" }, [ic("wand"), decorativeLine("tail", "wf-empty-art wf-ink"), el("b", {}, "等待测试"), el("span", {}, "输入一段实际提示词，查看别名、触发词和连接词是否正确命中。")])];
     const nodes = [];
     if (this.matchNotice) nodes.push(el("div", { class: "notice info" }, this.matchNotice));
     if (!this.matchResults.length) nodes.push(this.empty("没有命中 LoRA", "检查当前模型族、别名和触发词是否正确。"));
