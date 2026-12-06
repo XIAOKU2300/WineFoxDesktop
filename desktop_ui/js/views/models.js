@@ -3,6 +3,7 @@ import { el, $, $$, ic, esc, sanitizeResourceName, fmtBytes, loadingState, copyT
 import { api } from "../api.js";
 import { store } from "../store.js";
 import { EnvSetupView } from "../setup.js";
+import { decorativeLine } from "../paper-art.js";
 
 export class ModelsView {
   constructor() {
@@ -135,9 +136,9 @@ export class ModelsView {
 
   compatBadge(m) {
     if (m.supported === false) return el("span", { class: "badge warn" }, "暂不支持");
-    if (m.compat === "ready") return el("span", { class: "badge ok" }, "可用");
-    if (m.compat === "missing") return el("span", { class: "badge warn" }, "缺失");
-    if (m.compat === "incompatible") return el("span", { class: "badge danger" }, "不兼容");
+    if (m.compat === "ready") return el("span", { class: "badge ok" }, [decorativeLine("check", "wf-status-mark wf-ink"), "可用"]);
+    if (m.compat === "missing") return el("span", { class: "badge warn" }, [decorativeLine("circle", "wf-status-mark"), "缺失"]);
+    if (m.compat === "incompatible") return el("span", { class: "badge danger" }, [decorativeLine("cross", "wf-status-mark wf-ink"), "不兼容"]);
     return el("span", { class: "badge" }, m.compat || "未知");
   }
 
@@ -159,8 +160,8 @@ export class ModelsView {
           el("div", { class: "m-sub" }, esc(sub.join(" · ") || "已安装")),
         ]),
         ok
-          ? el("span", { class: "badge " + (n.disabled ? "warn" : "ok") }, n.disabled ? "停用" : "就绪")
-          : el("span", { class: "badge warn" }, "缺失"),
+          ? el("span", { class: "badge " + (n.disabled ? "warn" : "ok") }, [decorativeLine(n.disabled ? "circle" : "check", "wf-status-mark wf-ink"), n.disabled ? "停用" : "就绪"])
+          : el("span", { class: "badge warn" }, [decorativeLine("circle", "wf-status-mark"), "缺失"]),
         ok ? null : el("span", { class: "m-warn" }, esc(n.install_hint || "在环境配置里重试安装或通过 ComfyUI Manager 安装")),
       ]);
       return row;
@@ -253,7 +254,7 @@ export class ModelsView {
   }
 
   empty(title, desc) {
-    return el("div", { class: "empty" }, [ic("model"), el("div", { class: "empty-title" }, title), el("div", { class: "empty-desc" }, desc)]);
+    return el("div", { class: "empty" }, [ic("model"), decorativeLine("empty", "wf-empty-art wf-ink"), el("div", { class: "empty-title" }, title), el("div", { class: "empty-desc" }, desc)]);
   }
 
   mountEnv(container) {

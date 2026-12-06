@@ -792,6 +792,17 @@
 .model-row .m-warn { font-size: var(--fs-xs); color: var(--warn); max-width: min(340px, 32%); overflow-wrap: anywhere; }
 .model-sentinel { min-height: 76px; overflow: hidden; }
 .model-sentinel .wfx-loading { min-height: 76px; }
+.model-list .model-row {
+  border-radius: 3px;
+  border-left: 2px solid var(--paper-edge);
+  background-image: repeating-linear-gradient(transparent 0 27px, var(--rule-line) 27px 28px);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.model-list .model-row.missing { border-left-color: var(--warn); }
+.model-list .model-row.incompatible { border-left-color: var(--danger); }
+.model-list .badge { min-height: 25px; white-space: normal; }
+.model-list .wf-status-mark { width: 22px; height: 20px; }
+.model-list > :nth-child(n+9) { animation: none; }
 
 @media (max-width: 760px) {
   .model-row { flex-wrap: wrap; }
