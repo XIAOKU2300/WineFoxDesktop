@@ -1,0 +1,90 @@
+/* Opt-in pen marks. Nothing is hidden until a replay or waiting state starts. */
+.wf-line-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  color: inherit;
+}
+
+.wf-line-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--stroke-fine, 1.25px);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+.wf-line-hair {
+  stroke-width: var(--stroke-hair, 1px);
+}
+
+.wf-line-brand {
+  stroke: var(--pen-rose, var(--primary, #9b5067));
+  stroke-width: var(--stroke-bold, 1.75px);
+}
+
+.wf-line-gold {
+  stroke: var(--pen-gold, var(--accent, #ad8748));
+}
+
+.wf-line-pencil {
+  stroke: var(--pencil, #7a7d7d);
+  stroke-width: var(--stroke-hair, 1px);
+}
+
+.wf-line-soft {
+  stroke: var(--ink-soft, #55595b);
+}
+
+.wf-line-art.wf-line-replay .wf-line-stroke {
+  animation: wf-ink-draw var(--dur-stroke, 600ms)
+    var(--ease-pen, cubic-bezier(.16, 1, .3, 1)) both;
+}
+
+/* A waiting container is the only opt-in to an indefinite animation. */
+.wf-line-waiting .wf-line-art .wf-line-stroke,
+.wf-line-art.wf-line-waiting .wf-line-stroke {
+  animation: wf-ink-wait 3600ms var(--ease-pen, cubic-bezier(.16, 1, .3, 1))
+    calc(var(--wf-stroke-offset, 0ms) + var(--wf-stroke-order, 0) * 130ms) infinite both;
+}
+
+html[data-page-hidden="true"] .wf-line-stroke {
+  animation-play-state: paused !important;
+}
+
+@keyframes wf-ink-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes wf-ink-wait {
+  0%, 12% { stroke-dashoffset: 1; opacity: 0; }
+  20% { opacity: 1; }
+  52%, 83% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+html[data-motion="reduce"] .wf-line-art,
+html[data-motion="reduce"] .wf-line-stroke {
+  animation: none !important;
+  transition: none !important;
+  transform: none !important;
+  stroke-dashoffset: 0 !important;
+  opacity: 1 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .wf-line-art,
+  html:not([data-motion="full"]) .wf-line-stroke {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    opacity: 1 !important;
+  }
+}

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>酒狐 · 纸与玻璃样张</title>
+  <link rel="icon" href="../assets/app-logo.png">
+  <link rel="stylesheet" href="../css/tokens.css">
+  <link rel="stylesheet" href="../css/materials.css">
+  <link rel="stylesheet" href="../css/line-art.css">
+  <link rel="stylesheet" href="style_lab.css">
+  <script defer src="../js/line-art.js"></script>
+  <script defer src="style_lab.js"></script>
+</head>
+<body class="wf-paper">
+  <a class="skip-link" href="#materials">跳到样张</a>
+  <header class="lab-header">
+    <div class="lab-brand">
+      <img src="../assets/app-logo.png" width="44" height="44" alt="酒狐">
+      <div>
+        <h1>酒狐 <span>纸与玻璃样张</span></h1>
+        <p>风格提案 <span class="header-rule" aria-hidden="true"></span> 第三批 / T9</p>
+      </div>
+    </div>
+    <div class="lab-controls">
+      <div class="theme-control" role="group" aria-label="主题">
+        <button type="button" data-theme-choice="light" aria-pressed="true"><i class="theme-dot light" aria-hidden="true"></i>浅色</button>
+        <button type="button" data-theme-choice="dark" aria-pressed="false"><i class="theme-dot dark" aria-hidden="true"></i>深色</button>
+        <button type="button" data-theme-choice="pink" aria-pressed="false"><i class="theme-dot pink" aria-hidden="true"></i>猛男粉</button>
+      </div>
+      <label class="lab-toggle"><input id="reduce-motion" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span>减少动画</label>
+    </div>
+  </header>
+
+  <main>
+    <section id="materials" class="material-section" aria-labelledby="material-title">
+      <div class="section-heading">
+        <h2 id="material-title">纸面上的三层光<span data-line-art="underline" aria-hidden="true"></span></h2>
+        <label class="grain-control" for="grain">纸纹
+          <input id="grain" type="range" min="0" max="2" step="1" value="1" aria-valuetext="适中">
+          <output id="grain-value" for="grain">适中</output>
+        </label>
+      </div>
+      <div class="material-grid">
+        <figure class="paper-study wf-paper wf-ruled">
+          <div class="crop crop-tl" aria-hidden="true"></div><div class="crop crop-tr" aria-hidden="true"></div>
+          <div class="crop crop-bl" aria-hidden="true"></div><div class="crop crop-br" aria-hidden="true"></div>
+          <span class="paper-margin" aria-hidden="true"></span>
+          <figcaption><strong>留白</strong><span>纸纹 · 页边线 · 裁切角</span></figcaption>
+          <div class="paper-pencil" aria-hidden="true"></div>
+          <span class="paper-signature" data-line-art="tail" aria-hidden="true"></span>
+          <span class="paper-note">酒狐的下一张稿纸</span>
+        </figure>
+
+        <div class="glass-study wf-paper wf-ruled" aria-label="三级玻璃对照">
+          <div class="under-glass">
+            <div class="under-glass-text"><p>山有来信，月色留白。</p><p>一笔落下，一张新画。</p><p>图像档案 / 酒狐</p></div>
+            <img src="../assets/app-logo.png" alt="玻璃背后的酒狐测试图" width="156" height="156">
+          </div>
+          <div class="glass-samples">
+            <article class="wf-glass wf-glass-1 glass-sample" data-glass-level="1">
+              <span class="glass-level">G1</span><h3>常驻</h3><p>顶栏 / 侧栏</p>
+              <span class="glass-detail">14 px</span><span data-line-art="underline" aria-hidden="true"></span>
+            </article>
+            <article class="wf-glass wf-glass-2 glass-sample" data-glass-level="2">
+              <span class="glass-level">G2</span><h3>浮层</h3><p>通知 / 抽屉</p>
+              <span class="glass-detail">20 px</span><span data-line-art="wave" aria-hidden="true"></span>
+            </article>
+            <article class="wf-glass wf-glass-3 glass-sample" data-glass-level="3">
+              <span class="glass-level">G3</span><h3>模态</h3><p>弹窗 / 预览</p>
+              <span class="glass-detail">24 px</span><span data-line-art="tail" aria-hidden="true"></span>
+            </article>
+          </div>
+          <button type="button" id="lift-glass" class="text-button" aria-pressed="false"><span data-icon="eye" aria-hidden="true"></span>查看底稿</button>
+        </div>
+
+        <div class="waiting-study wf-paper">
+          <div class="small-heading"><h3>一笔，等一张画</h3><button type="button" id="toggle-wait" class="icon-button" aria-label="暂停等待演示" data-tooltip="暂停等待演示"><span data-icon="pause"></span></button></div>
+          <div id="waiting-art" class="waiting-art wf-line-waiting" role="img" aria-label="正在逐笔绘制的月亮、远山与狐尾">
+            <span class="waiting-moon" data-line-art="moon" aria-hidden="true"></span>
+            <span class="waiting-mountains" data-line-art="mountains" aria-hidden="true"></span>
+            <span class="waiting-tail" data-line-art="tail" aria-hidden="true"></span>
+          </div>
+          <p id="waiting-label" role="status">等待画面成形</p>
+          <span class="waiting-baseline" aria-hidden="true"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="lines-section" aria-labelledby="lines-title">
+      <div class="section-heading">
+        <h2 id="lines-title">线条的八种语气</h2>
+        <button type="button" id="replay-lines" class="text-button"><span data-icon="refresh" aria-hidden="true"></span>重放落笔</button>
+      </div>
+      <div class="line-grid" id="line-gallery">
+        <button type="button" class="line-tile" data-replay-line="underline"><span data-line-art="underline" aria-hidden="true"></span><span>下划线</span></button>
+        <button type="button" class="line-tile" data-replay-line="circle"><span data-line-art="circle" aria-hidden="true"></span><span>圈选</span></button>
+        <button type="button" class="line-tile" data-replay-line="wave"><span data-line-art="wave" aria-hidden="true"></span><span>波浪</span></button>
+        <button type="button" class="line-tile" data-replay-line="check"><span data-line-art="check" aria-hidden="true"></span><span>勾</span></button>
+        <button type="button" class="line-tile" data-replay-line="cross"><span data-line-art="cross" aria-hidden="true"></span><span>划掉</span></button>
+        <button type="button" class="line-tile" data-replay-line="corners"><span data-line-art="corners" aria-hidden="true"></span><span>角标</span></button>
+        <button type="button" class="line-tile" data-replay-line="empty"><span data-line-art="empty" aria-hidden="true"></span><span>空态</span></button>
+        <button type="button" class="line-tile" data-replay-line="tail"><span data-line-art="tail" aria-hidden="true"></span><span>狐尾</span></button>
+      </div>
+    </section>
+
+    <section class="component-section" aria-labelledby="components-title">
+      <div class="section-heading">
+        <h2 id="components-title">落在日常操作里</h2>
+        <span class="section-note">控件与动效样例</span>
+      </div>
+      <div class="component-grid">
+        <div class="form-sample">
+          <div class="button-row">
+            <button type="button" id="sample-save" class="lab-button primary"><span data-icon="save" aria-hidden="true"></span>保存稿纸</button>
+            <button type="button" id="sample-dialog" class="lab-button"><span data-icon="eye" aria-hidden="true"></span>查看稿纸</button>
+            <button type="button" id="sample-favorite" class="icon-button" aria-label="收藏稿纸" aria-pressed="false" data-tooltip="收藏稿纸"><span data-icon="fav" aria-hidden="true"></span></button>
+          </div>
+          <div class="form-row">
+            <label>画面标题<input id="sample-title" type="text" value="月落远山" maxlength="40"></label>
+            <label>画幅<select id="sample-format"><option value="portrait">竖幅</option><option value="square">方幅</option><option value="landscape">横幅</option></select></label>
+          </div>
+          <div class="form-row form-options">
+            <label class="lab-check"><input id="keep-draft" type="checkbox" checked><span class="check-face" data-line-art="check" aria-hidden="true"></span>保留草稿</label>
+            <label class="lab-toggle"><input id="sample-enhance" type="checkbox" role="switch" checked><span class="toggle-track" aria-hidden="true"></span>精细描绘</label>
+          </div>
+          <div class="chip-row" role="group" aria-label="画面风格">
+            <button type="button" class="lab-chip" aria-pressed="true">线描<span data-line-art="circle" aria-hidden="true"></span></button>
+            <button type="button" class="lab-chip" aria-pressed="false">水彩<span data-line-art="circle" aria-hidden="true"></span></button>
+            <button type="button" class="lab-chip" aria-pressed="false">留白<span data-line-art="circle" aria-hidden="true"></span></button>
+          </div>
+        </div>
+
+        <div class="card-sample">
+          <button type="button" id="sample-card" class="art-card wf-paper wf-lift" aria-label="预览月落远山稿纸">
+            <div class="art-card-picture">
+              <span class="card-moon" data-line-art="moon" aria-hidden="true"></span>
+              <span class="card-mountains" data-line-art="mountains" aria-hidden="true"></span>
+              <span class="card-tail" data-line-art="tail" aria-hidden="true"></span>
+            </div>
+            <span class="card-caption"><strong id="card-title">月落远山</strong><span id="card-format">竖幅 · 线描</span></span>
+          </button>
+          <div class="progress-caption"><label for="sample-progress">画面进度</label><output id="progress-value">64%</output></div>
+          <div id="sample-progress-bar" class="lab-progress" role="progressbar" aria-label="画面进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="64"><span></span></div>
+          <input id="sample-progress" type="range" min="0" max="100" value="64" aria-label="调整画面进度">
+        </div>
+
+        <div class="motion-sample">
+          <div class="motion-toolbar">
+            <span id="motion-caption">月落远山</span>
+            <button type="button" id="replay-develop" class="icon-button" aria-label="重放显影" data-tooltip="重放显影"><span data-icon="refresh" aria-hidden="true"></span></button>
+          </div>
+          <div id="reveal-stage" class="reveal-stage wf-paper">
+            <div class="finished-art"><img src="../assets/app-logo.png" width="120" height="120" alt="显影后的酒狐彩色图"><span>酒狐</span></div>
+            <div id="reveal-mask" class="reveal-mask wf-paper wf-ruled" aria-hidden="true"><span data-line-art="empty"></span></div>
+          </div>
+          <div class="motion-actions">
+            <button type="button" id="sample-stack" class="text-button"><span data-icon="copy" aria-hidden="true"></span>换一张</button>
+            <button type="button" id="sample-toast" class="text-button"><span data-icon="check" aria-hidden="true"></span>完成通知</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="comparison-section" aria-labelledby="comparison-title">
+      <div class="section-heading"><h2 id="comparison-title">深色底稿，两个方向</h2><span class="section-note">炭灰为默认提案</span></div>
+      <div class="comparison-grid">
+        <article class="dark-study charcoal-study">
+          <div><h3>炭灰底稿</h3><p>炭灰纸 / 玫瑰墨 / 浅金</p></div>
+          <span data-line-art="empty" aria-hidden="true"></span>
+          <span class="study-swatches" aria-label="炭灰、玫瑰粉、浅金"><i></i><i></i><i></i></span>
+        </article>
+        <article class="dark-study blueprint-study">
+          <div><h3>深蓝晒图</h3><p>靛蓝纸 / 浅蓝线 / 浅金</p></div>
+          <span data-line-art="empty" aria-hidden="true"></span>
+          <span class="study-swatches" aria-label="靛蓝、浅蓝、浅金"><i></i><i></i><i></i></span>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer class="lab-footer"><span>WineFox Desktop</span><span>纸有纹理，线有落点。</span><span>T9 · 待确认样张</span></footer>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <dialog id="sample-modal" class="lab-dialog wf-glass wf-glass-3" aria-labelledby="dialog-title">
+    <div class="dialog-heading"><h2 id="dialog-title">稿纸预览</h2><button type="button" id="dialog-close" class="icon-button" aria-label="关闭预览" data-tooltip="关闭预览"><span data-icon="x" aria-hidden="true"></span></button></div>
+    <div class="dialog-paper wf-paper wf-ruled"><span data-line-art="empty" aria-hidden="true"></span><strong id="dialog-art-title">月落远山</strong></div>
+    <p id="dialog-details">竖幅 · 线描 · 保留草稿</p>
+    <div class="dialog-actions"><button type="button" id="dialog-back" class="lab-button">返回</button><button type="button" id="dialog-save" class="lab-button primary"><span data-icon="save" aria-hidden="true"></span>保存稿纸</button></div>
+  </dialog>
+</body>
+</html>

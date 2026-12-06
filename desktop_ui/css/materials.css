@@ -1,0 +1,139 @@
+/* Opt-in materials. Loading this file alone does not restyle existing pages. */
+.wf-paper {
+  position: relative;
+  isolation: isolate;
+  color: var(--ink);
+  background-color: var(--paper);
+}
+.wf-paper::before,
+.wf-glass-3::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-image: var(--paper-grain);
+  background-size: 180px 180px;
+  opacity: var(--paper-grain-opacity);
+  pointer-events: none;
+}
+.wf-ruled {
+  background-image: repeating-linear-gradient(
+    transparent 0 31px, var(--rule-line) 31px 32px
+  );
+  background-position: 0 8px;
+}
+.wf-glass {
+  --wf-glass-bg: var(--glass-1-bg);
+  --wf-glass-blur: var(--glass-1-blur);
+  --wf-glass-sat: var(--glass-1-sat);
+  position: relative;
+  isolation: isolate;
+  color: var(--ink);
+  background: var(--wf-glass-bg);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-1);
+  -webkit-backdrop-filter: blur(var(--wf-glass-blur)) saturate(var(--wf-glass-sat));
+  backdrop-filter: blur(var(--wf-glass-blur)) saturate(var(--wf-glass-sat));
+}
+.wf-glass-2 {
+  --wf-glass-bg: var(--glass-2-bg);
+  --wf-glass-blur: var(--glass-2-blur);
+  --wf-glass-sat: var(--glass-2-sat);
+}
+.wf-glass-3 {
+  --wf-glass-bg: var(--glass-3-bg);
+  --wf-glass-blur: var(--glass-3-blur);
+  --wf-glass-sat: var(--glass-3-sat);
+}
+.wf-lift {
+  position: relative;
+  isolation: isolate;
+  transition: transform var(--dur-lift) var(--ease-pen);
+}
+.wf-lift::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: var(--shadow-2);
+  opacity: 0;
+  transition: opacity var(--dur-lift) var(--ease-pen);
+  pointer-events: none;
+}
+@media (hover: hover) {
+  .wf-lift:hover { transform: translateY(-2px) rotate(-0.2deg); }
+  .wf-lift:hover::after { opacity: 1; }
+}
+.wf-lift:focus-visible { transform: translateY(-2px); }
+.wf-lift:focus-visible::after { opacity: 1; }
+.wf-bloom { animation: wf-bloom var(--dur-glass) var(--ease-pen) both; }
+.wf-stack { animation: wf-stack 360ms var(--ease-pen) both; }
+.wf-develop-mask { animation: wf-develop 1100ms var(--ease-pen) both; }
+@keyframes wf-bloom {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes wf-stack {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes wf-develop {
+  from { clip-path: inset(0 0 0 0); }
+  to { clip-path: inset(0 0 0 100%); }
+}
+html[data-page-hidden="true"] .wf-bloom,
+html[data-page-hidden="true"] .wf-stack,
+html[data-page-hidden="true"] .wf-develop-mask {
+  animation-play-state: paused;
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .wf-glass { background: var(--paper); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .wf-glass { background: var(--paper); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  .wf-paper, .wf-glass { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+  .wf-paper::before, .wf-glass-3::before { display: none; }
+}
+html[data-motion="reduce"] .wf-paper,
+html[data-motion="reduce"] .wf-glass,
+html[data-motion="reduce"] .wf-paper *,
+html[data-motion="reduce"] .wf-glass *,
+html[data-motion="reduce"] .wf-paper::before,
+html[data-motion="reduce"] .wf-glass::before,
+html[data-motion="reduce"] .wf-paper *::before,
+html[data-motion="reduce"] .wf-paper *::after {
+  animation: none !important;
+  transition: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-motion="reduce"] .wf-lift,
+html[data-motion="reduce"] .wf-bloom,
+html[data-motion="reduce"] .wf-stack { transform: none !important; }
+html[data-motion="reduce"] .wf-glass { background-color: var(--paper); }
+html[data-motion="reduce"] .wf-develop-mask { clip-path: inset(0 0 0 100%); }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .wf-paper,
+  html:not([data-motion="full"]) .wf-glass,
+  html:not([data-motion="full"]) .wf-paper *,
+  html:not([data-motion="full"]) .wf-glass *,
+  html:not([data-motion="full"]) .wf-paper::before,
+  html:not([data-motion="full"]) .wf-glass::before,
+  html:not([data-motion="full"]) .wf-paper *::before,
+  html:not([data-motion="full"]) .wf-paper *::after {
+    animation: none !important;
+    transition: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html:not([data-motion="full"]) .wf-lift,
+  html:not([data-motion="full"]) .wf-bloom,
+  html:not([data-motion="full"]) .wf-stack { transform: none !important; }
+  html:not([data-motion="full"]) .wf-glass { background-color: var(--paper); }
+  html:not([data-motion="full"]) .wf-develop-mask { clip-path: inset(0 0 0 100%); }
+}

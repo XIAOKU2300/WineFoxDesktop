@@ -216,3 +216,81 @@ html[data-motion="reduce"] * {
 }
 html[data-motion="reduce"] .img-cell:hover,
 html[data-motion="reduce"] .btn:hover { transform: none !important; }
+
+/* T9 opt-in paper, glass and pen tokens. Existing surfaces stay unchanged. */
+:root {
+  --paper: #F8F7F3;
+  --paper-2: #EEEFEA;
+  --paper-edge: #CDD1C9;
+  --paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.76' numOctaves='3' seed='8' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23808080' filter='url(%23grain)' d='M0 0h180v180H0z'/%3E%3C/svg%3E");
+  --paper-grain-opacity: 0.065;
+  --rule-line: rgba(73, 106, 96, 0.12);
+  --ink: #252B2A;
+  --ink-soft: #46514C;
+  --pencil: #86918B;
+  --stroke-hair: 1px;
+  --stroke-fine: 1.25px;
+  --stroke-bold: 1.75px;
+  --pen-rose: #9B5067;
+  --pen-gold: #AD8748;
+  --pen-green: #39745F;
+  --action-bg: #9B5067;
+  --action-fg: #FFFFFF;
+  --glass-1-bg: rgba(255, 255, 252, 0.78);
+  --glass-1-blur: 14px;
+  --glass-1-sat: 1.08;
+  --glass-2-bg: rgba(255, 255, 252, 0.88);
+  --glass-2-blur: 20px;
+  --glass-2-sat: 1.12;
+  --glass-3-bg: rgba(255, 255, 252, 0.94);
+  --glass-3-blur: 24px;
+  --glass-3-sat: 1.16;
+  --glass-edge: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(59, 73, 65, 0.19);
+  --dur-stroke: 620ms;
+  --dur-lift: 180ms;
+  --dur-glass: 300ms;
+  --ease-pen: cubic-bezier(0.18, 0.76, 0.28, 1);
+}
+
+[data-theme="dark"] {
+  --paper: #222523;
+  --paper-2: #2D322E;
+  --paper-edge: #59625A;
+  --paper-grain-opacity: 0.09;
+  --rule-line: rgba(190, 200, 194, 0.13);
+  --ink: #F1F3EC;
+  --ink-soft: #BEC8C2;
+  --pencil: #8F9C92;
+  --pen-rose: #E7A1B6;
+  --pen-gold: #D8B678;
+  --pen-green: #89C8A7;
+  --action-bg: #96465F;
+  --action-fg: #FFFFFF;
+  --glass-1-bg: rgba(35, 40, 37, 0.84);
+  --glass-2-bg: rgba(35, 40, 37, 0.90);
+  --glass-3-bg: rgba(35, 40, 37, 0.94);
+  --glass-edge: rgba(242, 249, 238, 0.23);
+  --glass-border: rgba(207, 219, 207, 0.24);
+}
+
+[data-theme="pink"] {
+  --paper: #FFF1F5;
+  --paper-2: #F4DFE7;
+  --paper-edge: #DDBBC8;
+  --paper-grain-opacity: 0.065;
+  --rule-line: rgba(124, 69, 91, 0.12);
+  --ink: #442936;
+  --ink-soft: #684456;
+  --pencil: #AA7D90;
+  --pen-rose: #AD416B;
+  --pen-gold: #A78347;
+  --pen-green: #39745F;
+  --action-bg: #A13C61;
+  --action-fg: #FFFFFF;
+  --glass-1-bg: rgba(255, 247, 250, 0.80);
+  --glass-2-bg: rgba(255, 247, 250, 0.90);
+  --glass-3-bg: rgba(255, 247, 250, 0.95);
+  --glass-edge: rgba(255, 255, 255, 0.9);
+  --glass-border: rgba(137, 74, 99, 0.21);
+}
