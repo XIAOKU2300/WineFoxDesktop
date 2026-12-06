@@ -126,13 +126,9 @@
 @keyframes inkDraw { to { stroke-dashoffset: 0; } }
 @keyframes sealArrive { to { opacity: 1; transform: none; } }
 @keyframes appArrive { to { opacity: 1; } }
-@keyframes lineReveal { from { transform: scaleX(0); } }
-@keyframes navInk { from { transform: scaleY(.2); opacity: 0; } }
-@keyframes iconSettle { from { transform: translateX(-3px); opacity: .45; } }
 @keyframes sceneEnter { from { opacity: 0; transform: translateY(12px) rotate(.15deg); } to { opacity: 1; transform: none; } }
 @keyframes contentArrive { from { opacity: 0; transform: translateY(12px); } }
 @keyframes checkSettle { from { opacity: 0; transform: scale(.98); } }
-@keyframes switchSettle { from { opacity: .65; } }
 @keyframes statusBreathe { 50% { opacity: .45; transform: scale(1.2); } }
 @keyframes countArrive { from { opacity: 0; transform: scale(.72); } }
 @keyframes placeholderInk { from { opacity: 0; } }
@@ -146,9 +142,6 @@
 @keyframes themeNew { from { opacity: .7; clip-path: polygon(0 0, 0 0, 0 0, 0 0); } to { opacity: 1; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); } }
 
 /* 生成等待艺术装置 / 进度卡 / 收藏反馈 */
-@keyframes gwSpin { to { transform: rotate(360deg); } }
-@keyframes gwHalo { 50% { opacity: .5; transform: scale(1.16); } }
-@keyframes gwFloat { 50% { transform: translateY(-3px); } }
 @keyframes gpDot { 0%, 100% { transform: translateY(0); opacity: .35; } 35% { transform: translateY(-3px); opacity: 1; } }
 @keyframes gpShimmer { to { transform: translateX(120%); } }
 @keyframes favPop { 0% { transform: scale(1); } 38% { transform: scale(1.32); } 70% { transform: scale(.94); } 100% { transform: scale(1); } }

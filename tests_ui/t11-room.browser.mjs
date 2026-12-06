@@ -16,12 +16,13 @@ const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const output = path.resolve(root, "../任务书/报告/T11_截图", `room-${stamp}`);
 const report = {
   capturedAt: new Date().toISOString(),
-  checks: [], screenshots: [], pageErrors: [], remoteRequests: [],
+  checks: [], screenshots: [], pageErrors: [], remoteRequests: [], mediaSamples: [],
   notes: [
     "The unchanged room application runs against a local fixture HTTP service and a fixture WebSocket.",
     "No live room, ComfyUI service or user credentials are used. Request bodies are never logged.",
     "Hidden-page checks override document.hidden and dispatch visibilitychange.",
     "125% and 200% layout checks use 1024x576 and 640x360 CSS viewports, respectively.",
+    "Accessibility media samples record resolved tokens, keyboard focus and sRGB contrast over each ancestor background.",
   ],
 };
 await mkdir(output, { recursive: true });
@@ -197,6 +198,93 @@ async function join(page) {
 async function emit(page, event, data) {
   await page.evaluate(({ event, data }) => window.__roomTestSocket.emit(event, data), { event, data });
 }
+function rgba(value) {
+  if (value === "transparent") return [0, 0, 0, 0];
+  const rgb = value.match(/^rgba?\(([^)]+)\)$/);
+  if (rgb) {
+    const values = rgb[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+    return [values[0], values[1], values[2], values[3] ?? 1];
+  }
+  const srgb = value.match(/^color\(srgb\s+([^)]+)\)$/);
+  assert.ok(srgb, `unsupported computed color: ${value}`);
+  const values = srgb[1].split(/[\s/]+/).filter(Boolean).map(Number);
+  return [values[0] * 255, values[1] * 255, values[2] * 255, values[3] ?? 1];
+}
+function over(foreground, background) {
+  return foreground.slice(0, 3).map((value, index) =>
+    value * foreground[3] + background[index] * (1 - foreground[3]));
+}
+function contrast(first, second) {
+  const luminance = (color) => color.map((value) => {
+    const channel = value / 255;
+    return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+  const values = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (values[0] + .05) / (values[1] + .05);
+}
+async function mediaFocus(page, name, selector) {
+  await page.keyboard.press("Tab");
+  let reached = false;
+  for (let index = 0; index < 80; index++) {
+    reached = await page.locator(selector).evaluate((element) =>
+      document.activeElement === element && element.matches(":focus-visible"));
+    if (reached) break;
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(reached, `${name}: keyboard can reach ${selector}`);
+  const state = await page.locator(selector).evaluate((element) => {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    const backgrounds = [];
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      backgrounds.unshift(getComputedStyle(node).backgroundColor);
+    }
+    return {
+      theme: document.documentElement.dataset.theme || "system",
+      scheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+      more: matchMedia("(prefers-contrast: more)").matches,
+      forced: matchMedia("(forced-colors: active)").matches,
+      tokens: Object.fromEntries(["paper", "paper-2", "paper-edge", "glass-border", "ink", "ink-soft",
+        "pen-rose", "paper-grain", "paper-grain-opacity"].map((name) =>
+        [name, rootStyle.getPropertyValue(`--${name}`).trim()])),
+      focus: {
+        id: element.id, visible: element.matches(":focus-visible"),
+        outlineStyle: style.outlineStyle, outlineWidth: Number.parseFloat(style.outlineWidth),
+        outlineColor: style.outlineColor, foreground: style.color, background: style.backgroundColor,
+        backgrounds, fullyVisible: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight,
+      },
+      topbarBlur: getComputedStyle(document.querySelector(".topbar")).backdropFilter,
+    };
+  });
+  const outside = state.focus.backgrounds.reduce((background, color) => over(rgba(color), background), [255, 255, 255]);
+  const inside = over(rgba(state.focus.background), outside);
+  state.focus.textContrast = contrast(over(rgba(state.focus.foreground), inside), inside);
+  state.focus.outlineContrast = contrast(over(rgba(state.focus.outlineColor), outside), outside);
+  report.mediaSamples.push({ name, ...state });
+  await screenshot(page, name);
+  assert.ok(state.focus.visible && state.focus.fullyVisible && state.focus.outlineWidth >= 1 &&
+    !["none", "hidden"].includes(state.focus.outlineStyle), `${name}: visible keyboard focus`);
+  assert.ok(state.focus.textContrast >= 4.5, `${name}: text contrast ${state.focus.textContrast.toFixed(3)}`);
+  assert.ok(state.focus.outlineContrast >= 3, `${name}: focus contrast ${state.focus.outlineContrast.toFixed(3)}`);
+  assert.equal(state.tokens["paper-grain"], "none");
+  assert.equal(Number(state.tokens["paper-grain-opacity"]), 0);
+  if (state.more) {
+    assert.equal(state.tokens["paper-edge"], state.tokens.ink, "high contrast paper edges follow ink");
+    assert.equal(state.tokens["glass-border"], state.tokens.ink, "high contrast glass edges follow ink");
+  }
+  if (state.forced) {
+    assert.equal(state.tokens.paper, "Canvas");
+    assert.equal(state.tokens["paper-2"], "Canvas");
+    assert.equal(state.tokens["paper-edge"], "CanvasText");
+    assert.equal(state.tokens.ink, "CanvasText");
+    assert.equal(state.tokens["ink-soft"], "CanvasText");
+    assert.equal(state.tokens["pen-rose"], "Highlight");
+    assert.equal(state.topbarBlur, "none");
+  }
+  await noOverflow(page);
+  return state;
+}
 try {
   browser = await chromium.launch({ channel: process.env.WINEFOX_BROWSER_CHANNEL || "chrome", headless: true });
   report.browser = browser.version();
@@ -342,6 +430,31 @@ try {
     }
     return { devices: cases.length, explicitFullOverridesDevice: true };
   });
+  for (const theme of ["dark", "pink", null]) {
+    for (const [feature, value, mode] of [
+      ["prefers-contrast", "more", "high-contrast"],
+      ["forced-colors", "active", "forced-colors"],
+    ]) {
+      const themeName = theme || "system-dark";
+      await check(`${themeName}: ${mode} tokens, keyboard focus and readability`, async () => {
+        const { context, page } = await open(theme, { colorScheme: "dark" });
+        try {
+          const cdp = await context.newCDPSession(page);
+          await cdp.send("Emulation.setEmulatedMedia", { features: [
+            { name: "prefers-color-scheme", value: "dark" }, { name: feature, value },
+          ] });
+          await page.waitForFunction(({ feature, value }) => matchMedia(`(${feature}: ${value})`).matches, { feature, value });
+          await page.waitForTimeout(700);
+          const joinFocus = await mediaFocus(page, `${themeName}-${mode}-join-focus`, "#join-name");
+          assert.equal(joinFocus.theme, theme || "system");
+          assert.equal(joinFocus.scheme, "dark");
+          await join(page);
+          const workspaceFocus = await mediaFocus(page, `${themeName}-${mode}-workspace-focus`, "#ws-leave");
+          return { joinFocus, workspaceFocus };
+        } finally { await context.close(); }
+      });
+    }
+  }
   await check("no page errors or remote dependencies", async () => {
     assert.deepEqual(report.pageErrors, []);
     assert.deepEqual(report.remoteRequests, []);

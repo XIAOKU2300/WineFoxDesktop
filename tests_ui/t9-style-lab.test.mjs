@@ -105,11 +105,11 @@ test("T9 adds a complete local style lab without loading it in production", asyn
   }
 });
 
-test("T9 retains legacy tokens and introduces all paper, ink, glass and motion tokens", async () => {
+test("T9 retains used legacy tokens and introduces all paper, ink, glass and motion tokens", async () => {
   const tokens = await source("desktop_ui/css/tokens.css");
   for (const declaration of [
     "--canvas: #F2F5F3", "--surface: #FCFDFC", "--primary: #9B5067",
-    "--dur-fast: 140ms", "--dur: 220ms", "--dur-slow: 360ms", "--dur-scene: 520ms",
+    "--dur-fast: 140ms", "--dur: 220ms", "--dur-slow: 360ms",
     '--font-ui: "Segoe UI Variable"', '--font-display: "Yu Mincho"',
   ]) assert.ok(tokens.includes(declaration), `legacy token changed: ${declaration}`);
   const required = [

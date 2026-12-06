@@ -283,10 +283,24 @@ html[data-motion="reduce"] :is(.btn, .num-btn, .mode-btn):active { transform: no
   .topbar { background: var(--paper); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-contrast: more) {
-  :root { --paper-grain: none; --paper-grain-opacity: 0; --paper-edge: var(--ink); --glass-border: var(--ink); }
+  :root {
+    --paper-grain: none;
+    --paper-grain-opacity: 0 !important;
+    --paper-edge: var(--ink) !important;
+    --glass-border: var(--ink) !important;
+  }
 }
 @media (forced-colors: active) {
-  :root { --paper: Canvas; --paper-2: Canvas; --paper-edge: CanvasText; --ink: CanvasText; --ink-soft: CanvasText; --pen-rose: Highlight; --paper-grain: none; --paper-grain-opacity: 0; }
+  :root {
+    --paper: Canvas !important;
+    --paper-2: Canvas !important;
+    --paper-edge: CanvasText !important;
+    --ink: CanvasText !important;
+    --ink-soft: CanvasText !important;
+    --pen-rose: Highlight !important;
+    --paper-grain: none;
+    --paper-grain-opacity: 0 !important;
+  }
   .topbar { background: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .btn, .input, .mode-btn { border: 1px solid ButtonText; }
 }

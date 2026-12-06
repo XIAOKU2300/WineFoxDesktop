@@ -1,4 +1,9 @@
 /* Shared last layer for the production UI and the standalone style sheet. */
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
+
 html[data-page-hidden="true"] *,
 html[data-page-hidden="true"] *::before,
 html[data-page-hidden="true"] *::after,
@@ -12,7 +17,6 @@ html[data-motion="reduce"] {
   --dur-fast: 0ms;
   --dur: 0ms;
   --dur-slow: 0ms;
-  --dur-scene: 0ms;
   --dur-stroke: 0ms;
   --dur-lift: 0ms;
   --dur-glass: 0ms;
@@ -76,7 +80,6 @@ html[data-motion="reduce"] .lora-detail-flight { display: none; }
     --dur-fast: 0ms;
     --dur: 0ms;
     --dur-slow: 0ms;
-    --dur-scene: 0ms;
     --dur-stroke: 0ms;
     --dur-lift: 0ms;
     --dur-glass: 0ms;

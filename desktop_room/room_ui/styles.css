@@ -104,7 +104,7 @@ button { cursor: pointer; }
 .input {
   width: 100%; padding: 9px 11px; background: var(--surface);
   border: 1px solid var(--border-strong); border-radius: var(--r-sm);
-  outline: none; transition: border-color .15s, box-shadow .15s;
+  outline: none; transition: none;
 }
 .input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
 .select { appearance: auto; }
@@ -114,7 +114,7 @@ button { cursor: pointer; }
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 9px 14px; border-radius: var(--r-sm); border: 1px solid var(--border-strong);
   background: var(--surface); color: var(--text-2); font-weight: 600;
-  transition: background .15s, border-color .15s;
+  transition: none;
 }
 .btn:hover { background: var(--surface-2); }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
@@ -168,7 +168,7 @@ button { cursor: pointer; }
 .mob-tab {
   border: none; background: transparent; color: var(--muted);
   font-size: var(--fs-md); font-weight: 600;
-  padding: 10px 0; flex: 1; transition: color .15s;
+  padding: 10px 0; flex: 1; transition: none;
 }
 .mob-tab.mob-active { color: var(--primary); }
 
@@ -236,9 +236,8 @@ button { cursor: pointer; }
 .gen-progress { padding: 0 var(--sp-3) var(--sp-3); }
 .gp-row { display: flex; justify-content: space-between; font-size: var(--fs-sm); margin-bottom: 4px; }
 .progress { height: 6px; background: var(--surface-2); border-radius: var(--r-full); overflow: hidden; }
-.progress i { display: block; height: 100%; background: var(--primary); width: 0; transition: width .3s; }
-.progress.indeterminate i { width: 34%; animation: slide 1.2s ease-in-out infinite; }
-@keyframes slide { 0% { margin-left: -34%; } 100% { margin-left: 100%; } }
+.progress i { display: block; height: 100%; background: var(--primary); width: 0; transition: none; }
+.progress.indeterminate i { width: 34%; }
 
 /* 参数 */
 .params-body { flex: 1; overflow-y: auto; padding: var(--sp-3) var(--sp-4); }
