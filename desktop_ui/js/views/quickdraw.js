@@ -1,4 +1,5 @@
 import { el, $, $$, ic, fmtRelative, parseDate, sanitizeName, sanitizeResourceName, loadingState, saveImageDialog, toast } from "../utils.js";
+import { decorativeLine, revealResult } from "../paper-art.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
 import { JobLifecycle } from "../job-lifecycle.js";
@@ -105,6 +106,7 @@ export class QuickDrawView {
 
   deactivate() {
     this.active = false;
+    this._resultRevealCleanup?.();
     this.checkSerial++;
     this.auxSerial++;
     this.checkController?.abort();
@@ -262,7 +264,9 @@ export class QuickDrawView {
           ic(check.ready ? "check" : check.optional ? "info" : "warn"),
           el("span", {}, check.ready ? check.label : check.missing),
           check.optional ? el("span", { class: "text-xs text-muted" }, "可选") : null,
-          !check.ready ? el("button", { class: "btn btn-sm", type: "button", onclick: () => this.navigate(check.target) }, check.action) : null,
+          !check.ready ? el("button", { class: "btn btn-sm", type: "button", onclick: () => this.navigate(check.target) }, [
+            check.action, decorativeLine("underline", "qd-guide-arrow"),
+          ]) : null,
         ]))),
       ]));
       return;
@@ -288,7 +292,7 @@ export class QuickDrawView {
       event.stopPropagation?.();
       return s.job ? this.cancel() : this.submit();
     });
-    const form = el("form", { id: "qd-form", class: "qd-form", onsubmit: (event) => {
+    const form = el("form", { id: "qd-form", class: `qd-form${s.submitting ? " is-sending" : ""}`, onsubmit: (event) => {
       event.preventDefault();
       return s.job ? this.cancel() : this.submit();
     } }, [
@@ -297,6 +301,7 @@ export class QuickDrawView {
         id: "qd-submit", class: "btn btn-primary", type: "submit",
         disabled: s.submitting || s.cancelling,
       }, [ic(s.job ? "x" : "play"), s.cancelling ? "取消中…" : s.job ? "取消" : s.submitting ? "提交中…" : "生成"]),
+      decorativeLine("underline", "qd-send-line"),
     ]);
     region.replaceChildren(form,
       ...(!s.readiness.promptAi && !this.aiHintSkipped ? [el("div", { id: "qd-ai-hint", class: "qd-ai-hint" }, [
@@ -393,7 +398,9 @@ export class QuickDrawView {
   renderResult() {
     const region = $("#qd-result", this.root);
     if (!region) return;
+    this._resultRevealCleanup?.();
     const { job, result } = this.state;
+    if (!result) this._resultRevealUrl = null;
     const label = $("#qd-result-state", this.root);
     if (label) label.textContent = job ? job.status === "running" ? "生成中" : "排队中" : result ? "已完成" : "待命";
     if (job) {
@@ -402,7 +409,8 @@ export class QuickDrawView {
       const percent = typeof job.progress === "number" ? Math.max(0, Math.min(100, Math.round(job.progress * 100))) : null;
       const stage = job.status === "running" ? "正在生成图片" : ["preparing", "preprocessing"].includes(job.status) ? "正在整理提示词" : "等待 ComfyUI 执行";
       region.replaceChildren(el("div", { class: "qd-wait", role: "status" }, [
-        loadingState(stage),
+        decorativeLine("tail", "qd-wait-art wf-line-waiting"),
+        el("span", { class: "wfx-loading-label" }, stage),
         el("div", { class: "qd-progress", role: "progressbar", "aria-label": "生成进度", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": percent }, [
           el("i", { style: `width:${percent ?? 0}%` }),
         ]),
@@ -415,9 +423,10 @@ export class QuickDrawView {
       return;
     }
     if (!result || !imageUrl(result)) {
-      region.replaceChildren(el("div", { class: "qd-empty" }, [
-        el("img", { src: "assets/app-logo.png", alt: "" }),
-        el("span", {}, "等待新的画面"),
+      const failed = this.state.statusKind === "err";
+      region.replaceChildren(el("div", { class: `qd-empty${failed ? " is-failed" : ""}` }, [
+        decorativeLine(failed ? "cross" : "empty", failed ? "qd-failure-art" : "qd-empty-art"),
+        el("span", {}, failed ? this.state.status : "等待新的画面"),
       ]));
       return;
     }
@@ -425,10 +434,10 @@ export class QuickDrawView {
     const loras = recordedLoras || [];
     const meta = result.meta || result.metadata || {};
     const warnings = [...new Set([...list(meta.prompt_warnings), ...list(meta.prompt_debug?.warnings)])];
+    const image = el("img", { src: imageUrl(result), alt: result.prompt || "生成图片" });
+    const preview = el("button", { id: "qd-image-open", type: "button", class: "qd-image", "aria-label": "预览生成图片", onclick: () => this.preview(result) }, [image]);
     region.replaceChildren(
-      el("button", { id: "qd-image-open", type: "button", class: "qd-image", "aria-label": "预览生成图片", onclick: () => this.preview(result) }, [
-        el("img", { src: imageUrl(result), alt: result.prompt || "生成图片" }),
-      ]),
+      preview,
       el("div", { class: "qd-result-foot" }, [
         el("div", { class: "qd-result-actions" }, [
           el("button", { id: "qd-save", class: "btn btn-sm", type: "button", onclick: () => this.saveResult(result) }, [ic("download"), "保存"]),
@@ -447,6 +456,10 @@ export class QuickDrawView {
         ...warnings.map((warning) => el("p", { class: "qd-status warn" }, warning)),
       ]),
     );
+    if (this._resultRevealUrl !== imageUrl(result)) {
+      this._resultRevealUrl = imageUrl(result);
+      this._resultRevealCleanup = revealResult(image, preview);
+    }
   }
 
   renderHistory() {
