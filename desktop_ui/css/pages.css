@@ -578,6 +578,54 @@
 .lora-suggestions .auto-lora-row { flex-wrap: wrap; }
 .lora-suggestions .grow { min-width: 0; overflow-wrap: anywhere; }
 
+.gen .canvas-area {
+  border-style: solid; border-color: var(--paper-edge); border-radius: 3px;
+  background-color: var(--paper);
+  background-image: repeating-linear-gradient(transparent 0 31px, var(--rule-line) 31px 32px);
+  background-size: auto;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.gen .canvas-area.dragover { border-color: var(--pen-rose); animation: none; }
+.canvas-area > .canvas-corners { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; }
+.canvas-drag-line {
+  position: absolute; inset: 3px; width: calc(100% - 6px); height: calc(100% - 6px); z-index: 3;
+  fill: none; stroke: var(--pen-rose); stroke-width: var(--stroke-fine); pointer-events: none; opacity: 0;
+}
+.canvas-drag-line path { stroke-dasharray: .025 .02; stroke-dashoffset: 0; }
+.canvas-area.dragover > .canvas-drag-line { opacity: 1; }
+.canvas-area.dragover > .canvas-drag-line path { animation: canvasEdgeRun 3200ms linear infinite; }
+@keyframes canvasEdgeRun { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.gen .canvas-img { animation: none; border-radius: 2px; }
+.canvas-placeholder .canvas-empty-art { width: min(220px, 86%); height: 132px; }
+.canvas-placeholder .canvas-empty-art > svg { width: 100%; height: 100%; animation: none; }
+.canvas-placeholder .canvas-failure-art { width: 72px; height: 64px; color: var(--danger); }
+.canvas-placeholder .canvas-failure-art > svg { width: 100%; height: 100%; animation: none; }
+.canvas-failure-art .wf-line-stroke { stroke: currentColor; animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.canvas-failure > span:last-child { overflow-wrap: anywhere; color: var(--ink-soft); }
+.gen .gen-wait-art { width: min(220px, 90%); height: 118px; flex: none; }
+.gen-wait-art .gen-wait-moon { position: absolute; top: -12px; right: 18px; width: 85px; height: 46px; --wf-stroke-offset: 0ms; }
+.gen-wait-art .gen-wait-mountains { position: absolute; left: 0; bottom: 0; width: 100%; height: 72px; --wf-stroke-offset: 160ms; }
+.gen-wait-art .gen-wait-tail { position: absolute; left: 10%; bottom: 2px; width: 80%; height: 94px; --wf-stroke-offset: 420ms; }
+.gen .gen-progress {
+  background: var(--glass-2-bg); border-color: var(--glass-border); border-top-color: var(--glass-edge); border-radius: 4px;
+  box-shadow: inset 0 1px 0 var(--glass-edge), var(--shadow-1);
+  -webkit-backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+  backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+}
+.gen .gen-progress::before { background: var(--pen-rose); opacity: .55; }
+.gen .gp-dots i { border-radius: 1px; width: 7px; height: 1px; }
+.gen .progress { height: 3px; border-radius: 1px; }
+.gen .progress > i { border-radius: 1px; background: var(--pen-rose); }
+.gen .progress > i::after { content: none; }
+.wf-result-mask {
+  position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; overflow: hidden;
+  background-color: var(--paper);
+  background-image: repeating-linear-gradient(168deg, transparent 0 9px, var(--rule-line) 9px 10px);
+  pointer-events: none;
+}
+.wf-result-sketch { width: min(76%, 360px); height: min(62%, 216px); }
+.wf-result-sketch .wf-line-stroke { stroke: var(--pencil); }
+
 /* ================= 向导（首次运行） ================= */
 .wizard { position: fixed; inset: 0; z-index: 50; background: var(--canvas); display: flex; flex-direction: column; }
 .wizard-top {
