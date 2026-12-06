@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <title>WineFox 房间</title>
+  <script src="/assets/appearance.js"></script>
   <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="/assets/paper.css" />
 </head>
 <body>
   <div id="app" class="app">
     <!-- 启动检查 -->
     <section id="screen-boot" class="screen screen-boot" hidden>
       <div class="boot-card">
-        <div class="boot-logo" aria-hidden="true">狐</div>
+        <div class="boot-logo" data-room-art="tail" aria-hidden="true"></div>
         <p id="boot-status">正在连接房间…</p>
       </div>
     </section>
@@ -20,7 +22,7 @@
     <!-- 加入表单 -->
     <section id="screen-join" class="screen screen-join" hidden>
       <div class="join-card">
-        <div class="join-logo" aria-hidden="true">狐</div>
+        <div class="join-logo" data-room-art="tail" aria-hidden="true"></div>
         <h1 id="join-room-name" class="join-title">WineFox 房间</h1>
         <p id="join-room-owner" class="join-sub">由房主创建</p>
         <form id="join-form" novalidate>
@@ -44,7 +46,7 @@
     <!-- 房间工作台 -->
     <section id="screen-workspace" class="screen screen-workspace" hidden>
       <header class="topbar">
-        <div class="topbar-brand" aria-hidden="true">狐</div>
+        <div class="topbar-brand" data-room-art="tail" aria-hidden="true"></div>
         <div class="topbar-title">
           <h1 id="ws-room-name" class="ws-room-name">房间</h1>
           <span id="ws-room-meta" class="ws-room-meta">连接中…</span>
@@ -78,7 +80,7 @@
         <section class="pane pane-canvas" aria-label="画布">
           <div id="canvas-area" class="canvas-area" tabindex="0" role="img" aria-label="生成画布">
             <div class="canvas-placeholder">
-              <div class="ph-ico" aria-hidden="true">🖼</div>
+              <div class="ph-ico" data-room-art="empty" aria-hidden="true"></div>
               <b>画布</b>
               <span>生成结果会显示在这里，并出现在聊天里</span>
             </div>
@@ -185,7 +187,7 @@
     <!-- 房间关闭遮罩 -->
     <div id="screen-closed" class="screen-closed" hidden>
       <div class="closed-card">
-        <div class="boot-logo" aria-hidden="true">狐</div>
+        <div class="boot-logo" data-room-art="tail" aria-hidden="true"></div>
         <h1>房间已关闭</h1>
         <p id="closed-reason">房主已关闭房间。</p>
         <button id="closed-reload" class="btn" type="button">刷新</button>

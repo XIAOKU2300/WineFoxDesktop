@@ -57,6 +57,7 @@ for (const method of ["animateSharedPreview", "returnSharedPreview"]) {
       "../store.js": ["store"],
       "../adult-consent.js": ["ensureAdultConsent"],
       "../character-library.js": ["CharacterLibrary"],
+      "../paper-art.js": ["decorativeLine"],
     };
     const source = await readFile(new URL("../desktop_ui/js/views/lora.js", import.meta.url), "utf8");
     const module = new vm.SourceTextModule(source, { context });
