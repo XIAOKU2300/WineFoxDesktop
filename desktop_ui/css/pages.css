@@ -1728,6 +1728,17 @@
 .up-notes { padding: var(--sp-3); border: 1px dashed var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); color: var(--text-2); line-height: 1.6; }
 .up-available { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
 .up-status .progress { height: 6px; }
+.wf-version-labels > .pm-block {
+  min-width: 120px;
+  padding: 10px 14px;
+  border: 1px solid var(--paper-edge);
+  border-left: 2px solid var(--pen-rose);
+  border-radius: 2px;
+  background: var(--paper-2);
+}
+.wf-version-labels .pm-val { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.up-notes, .up-available { border-radius: 3px; background: var(--paper); border-color: var(--paper-edge); }
+.up-status a { color: var(--link-ink); text-decoration: underline; text-underline-offset: 3px; }
 
 /* ================= 实验室 ================= */
 /* 统计徽章：组件库未定义 .chip，lab 专属 */
