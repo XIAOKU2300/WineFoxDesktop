@@ -2,7 +2,8 @@
  * 布局：左（模型族/工作流/LoRA/队列）｜中（画布，拖放）｜右（参数）
  * 支持 txt2img / img2img；任务轮询 running 1s / queued 2s / 错误退避至 10s。
  */
-import { el, $, $$, ic, esc, sanitizeName, sanitizeResourceName, fmtRelative, loadingState, copyText, STATUS_META, toast, downloadUrl, saveImageDialog } from "../utils.js";
+import { el, $, $$, ic, esc, svgEl, sanitizeName, sanitizeResourceName, fmtRelative, loadingState, copyText, STATUS_META, toast, downloadUrl, saveImageDialog } from "../utils.js";
+import { decorativeLine, revealResult, slideMode } from "../paper-art.js";
 import { api } from "../api.js";
 import { JobLifecycle } from "../job-lifecycle.js";
 import { store } from "../store.js";
@@ -116,6 +117,8 @@ export class GenerateView {
 
   deactivate() {
     this.active = false;
+    this._resultRevealCleanup?.();
+    this._modeSlideCleanup?.();
     this.cancelAutoLoraPreview();
     this.state.autoLoraPreviewReady = false;
     this.state.characterPreviewReady = false;
@@ -126,6 +129,8 @@ export class GenerateView {
     const root = this.root;
     this.teardownLoraPagination();
     this._canvasZoomCleanup?.();
+    this._resultRevealCleanup?.();
+    this._modeSlideCleanup?.();
     root.classList.add("generate-view");
     root.innerHTML = "";
     root.append(el("div", { class: "gen" }, [this.leftPanel(), this.centerPanel(), this.rightPanel()]));
@@ -521,16 +526,23 @@ export class GenerateView {
     if (s.job) {
       content = [
         el("div", { class: "gen-wait" }, [
-          el("div", { class: "gen-wait-art", "aria-hidden": "true" }, [
-            el("span", { class: "gw-halo" }),
-            el("span", { class: "gw-orbit gw-orbit-1" }),
-            el("span", { class: "gw-orbit gw-orbit-2" }),
-            el("span", { class: "gw-core" }, [el("img", { src: "assets/app-logo.png", alt: "" })]),
+          el("div", { class: "gen-wait-art wf-line-waiting", "aria-hidden": "true" }, [
+            decorativeLine("moon", "gen-wait-moon"),
+            decorativeLine("mountains", "gen-wait-mountains"),
+            decorativeLine("tail", "gen-wait-tail"),
           ]),
           el("b", {}, s.job.status === "running" ? "正在生成…" : "排队中…"),
           el("span", {}, s.job.status === "running" ? "墨色正在画布上汇聚" : "前方还有任务，稍候片刻"),
         ]),
         this.progressCard(),
+      ];
+    } else if (this._canvasFailureMessage) {
+      content = [
+        el("div", { class: "canvas-placeholder canvas-failure", role: "status" }, [
+          decorativeLine("cross", "canvas-failure-art"),
+          el("b", {}, "生成失败"),
+          el("span", {}, this._canvasFailureMessage),
+        ]),
       ];
     } else if (result) {
       const img = el("img", { class: "canvas-img", src: result.url, alt: "生成结果预览" });
@@ -557,7 +569,7 @@ export class GenerateView {
     } else {
       content = [
         el("div", { class: "canvas-placeholder" }, [
-          ic("image"),
+          decorativeLine("empty", "canvas-empty-art"),
           el("b", {}, "画布"),
           el("span", {}, "填写提示词后点击「开始生成」；结果会显示在这里并进入历史"),
         ]),
@@ -568,7 +580,12 @@ export class GenerateView {
         // 画布尺寸只看 canvas-scroll（容器查询），调试卡片/LoRA 面板/提交条
         // 都在容器外占行 —— 下方内容再多也只是压缩画布，按钮不会被挤出画面。
         el("div", { class: "canvas-scroll" }, [
-          el("div", { class: "canvas-area", id: "canvas-area", tabindex: "0", role: "img" }, content),
+          el("div", { class: "canvas-area", id: "canvas-area", tabindex: "0", role: "img" }, [
+            ...content,
+            decorativeLine("corners", "canvas-corners"),
+            svgEl("0 0 180 260", '<path d="M5 5H175V255H5Z" pathLength="1" vector-effect="non-scaling-stroke"/>',
+              { class: "canvas-drag-line", "aria-hidden": "true", focusable: "false", preserveAspectRatio: "none" }),
+          ]),
         ]),
         this.promptDebugCard(),
         this.promptWarningsPanel(),
@@ -857,7 +874,7 @@ export class GenerateView {
       ...s.characterMatches.map((item) => el("div", { class: "character-match-row" }, [
         characterThumb(item),
         el("div", { class: "character-match-copy" }, [
-          el("b", {}, characterName(item)),
+          el("b", {}, [characterName(item), decorativeLine("underline", "wf-character-rule")]),
           el("span", { class: "text-xs text-muted" }, item.work_tag || "未记录作品"),
           el("span", { class: "character-tag-text" }, item.tag),
         ]),
@@ -880,6 +897,7 @@ export class GenerateView {
             ...candidates.map((item) => el("option", { value: item.tag, selected: chosen === item.tag },
               `${characterName(item)} · ${item.work_tag || item.tag}`)),
           ]),
+          decorativeLine("circle", "wf-candidate-ring"),
         ]);
       }),
       characterDegradedMessage(s.characterRecognition) ? el("p", { class: "text-xs text-muted" }, characterDegradedMessage(s.characterRecognition)) : null,
@@ -1127,7 +1145,9 @@ export class GenerateView {
       el("div", { class: "panel-head" }, [ic("gear"), esc("参数")]),
       el("div", { class: "panel-body" }, [
         el("div", { class: "mode-switch", role: "radiogroup", "aria-label": "生成模式", dataset: { mode: s.mode } }, [
-          el("span", { class: "mode-switch-thumb", "aria-hidden": "true" }),
+          el("span", { class: "mode-switch-thumb", "aria-hidden": "true" }, [
+            decorativeLine("circle", "wf-mode-ring"),
+          ]),
           el("button", {
             type: "button", role: "radio", "aria-checked": s.mode === "txt2img" ? "true" : "false",
             tabindex: s.mode === "txt2img" ? "0" : "-1", id: "g-mode-txt", dataset: { mode: "txt2img" },
@@ -1333,7 +1353,7 @@ export class GenerateView {
     g("g-fav")?.addEventListener("click", () => this.favoriteResult());
     g("g-copy")?.addEventListener("click", () => this.copyResult());
     g("g-regen")?.addEventListener("click", () => this.restoreLastParams());
-    g("g-clearref")?.addEventListener("click", () => { this._uploadToken = (this._uploadToken || 0) + 1; s.refImage = null; s.result = null; this.render(); });
+    g("g-clearref")?.addEventListener("click", () => { this._uploadToken = (this._uploadToken || 0) + 1; s.refImage = null; s.result = null; this._canvasFailureMessage = ""; this.render(); });
 
     // 拖放（img2img 参考图）
     this.bindDrop();
@@ -1345,13 +1365,20 @@ export class GenerateView {
     if (s.loraExpanded) this.setupLoraPagination();
     this.bindCanvasZoom();
     this.renderQueueStatus();
+    if (!s.result) this._resultRevealUrl = null;
+    if (s.result && this._resultRevealUrl !== s.result.url) {
+      this._resultRevealUrl = s.result.url;
+      this._resultRevealCleanup = revealResult($(".canvas-img", this.root), g("canvas-area"));
+    }
   }
 
   setMode(mode, { restoreFocus = false } = {}) {
     const s = this.state;
     if (!["txt2img", "img2img"].includes(mode)) return;
     if (s.mode !== mode) {
+      const previousMode = s.mode;
       s.mode = mode;
+      this._canvasFailureMessage = "";
       if (mode === "txt2img") s.refImage = null;
       s.result = null;
       s.autoLoraMatches = [];
@@ -1360,6 +1387,7 @@ export class GenerateView {
       this.cancelAutoLoraPreview();
       this.syncWorkflow();
       this.render();
+      this._modeSlideCleanup = slideMode($(".mode-switch", this.root), previousMode, mode);
       this.scheduleAutoLoraPreview();
     }
     if (restoreFocus) {
@@ -1403,6 +1431,7 @@ export class GenerateView {
       if (token !== this._uploadToken) return;
       this.state.refImage = { url: res.url, name: sanitizeName(res.name || file.name), width: res.width, height: res.height };
       this.state.result = null;
+      this._canvasFailureMessage = "";
       this.render();
     } catch (e) {
       toast("上传失败：" + e.message, "err");
@@ -1496,6 +1525,7 @@ export class GenerateView {
       const job = await api.submitJob(payload);
       s.job = job;
       s.result = null;
+      this._canvasFailureMessage = "";
       this.render();
       this.poller.watch(job.id);
     } catch (e) {
@@ -1587,6 +1617,7 @@ export class GenerateView {
     store.setJobTally(0, 0);
     store.set("historyDirty", true); // 历史数据已变化，历史页下次进入时重新拉取
     if (job.status === "completed" && job.image) {
+      this._canvasFailureMessage = "";
       const actual = job.meta?.loras ?? job.meta?.prompt_debug?.loras ?? job.meta?.auto_lora?.loras;
       if (Array.isArray(actual) && s.lastParams) {
         const values = actual.map((item) => ({ ...item, id: item.id || item.name, name: item.name || item.id }));
@@ -1604,6 +1635,7 @@ export class GenerateView {
       this.render();
       toast("生成完成", "ok");
     } else {
+      this._canvasFailureMessage = job.status === "failed" ? job.error || "任务未完成" : "";
       toast(job.error || "任务未完成", job.status === "failed" ? "err" : "warn");
       this.render();
     }
@@ -1891,6 +1923,8 @@ export class GenerateView {
     this.active = false;
     this._uploadToken = (this._uploadToken || 0) + 1;
     this._canvasZoomCleanup?.();
+    this._resultRevealCleanup?.();
+    this._modeSlideCleanup?.();
     this.cancelAutoLoraPreview();
     this.teardownLoraPagination();
     if (this.loraPageFrame != null) cancelAnimationFrame(this.loraPageFrame);

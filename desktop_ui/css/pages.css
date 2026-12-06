@@ -375,6 +375,29 @@
 .lora-sentinel .wfx-loading-ink { width: calc(100% - 22px); }
 .lora-sentinel .wfx-loading-label { font-size: var(--fs-xs); }
 @keyframes loraDrawerOpen { from { opacity: 0; transform: translateY(-4px); } }
+.gen .gen-left, .gen .gen-right {
+  background-color: var(--paper); border-color: var(--paper-edge); border-radius: 4px;
+  box-shadow: 0 2px 5px color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.gen .gen-center {
+  background-color: color-mix(in srgb, var(--paper-2) 72%, transparent);
+  border-color: var(--paper-edge); border-radius: 4px; box-shadow: none;
+}
+.gen .panel-head { border-bottom-color: var(--rule-line); }
+.gen .mode-switch { background: var(--paper-2); border-color: var(--paper-edge); border-radius: 4px; box-shadow: none; }
+.gen .mode-switch-thumb {
+  border-color: transparent; border-radius: 0; background: transparent; box-shadow: none; will-change: auto;
+}
+.wf-mode-ring { position: absolute; inset: -1px -2px; width: calc(100% + 4px); height: calc(100% + 2px); }
+.gen .mode-switch button[aria-checked="true"] { color: var(--link-ink); }
+.gen .lora-drawer {
+  background: var(--glass-2-bg); border-left-color: var(--glass-border); border-top: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+  -webkit-backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+  backdrop-filter: blur(var(--glass-2-blur)) saturate(var(--glass-2-sat));
+}
+.gen .lora-chip { background: var(--paper); border-color: var(--paper-edge); }
+.gen .lora-chip[aria-pressed="true"] { border-color: var(--pen-rose); background: var(--primary-soft); }
 
 /* ================= 画布（生成页中部） =================
  * 画布保持 832:1216 比例并随窗口同步放大；尺寸计算容器（canvas-scroll）
