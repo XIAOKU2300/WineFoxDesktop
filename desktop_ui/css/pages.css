@@ -1849,6 +1849,49 @@
 .settings-main .secret-row .s-name { min-width: 100px; }
 .settings-main .secret-row .s-desc { overflow-wrap: anywhere; }
 
+/* Environment setup shares the settings worksheet. */
+.environment-paper .setup-head { position: relative; border-bottom: 1px solid var(--rule-line); margin-bottom: var(--sp-3); }
+.environment-paper .setup-title { font-family: var(--font-display); letter-spacing: 0; }
+.environment-paper .setup-cards { align-items: stretch; }
+.environment-paper .setup-card {
+  position: relative; min-width: 0; padding-right: 36px; border-radius: 4px; border-left-width: 1px;
+  border-color: var(--paper-edge); background: var(--paper);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.environment-paper .setup-card-label { letter-spacing: 0; }
+.environment-paper .setup-state-mark { position: absolute; right: 8px; top: 10px; width: 22px; height: 22px; color: var(--pencil); }
+.environment-paper .setup-card.is-ok .setup-state-mark { color: var(--pen-green); }
+.environment-paper .setup-card.is-ok .setup-state-mark .wf-line-stroke { stroke: var(--pen-green); }
+.environment-paper .setup-card.is-warn .setup-state-mark .wf-line-stroke { stroke: var(--pen-gold); }
+.environment-paper .section-card { border-radius: 4px; border-color: var(--paper-edge); background: var(--paper); }
+.environment-paper .section-card:hover { transform: none; }
+.environment-paper .setup-profile-chip { position: relative; isolation: isolate; border-radius: 4px; background: var(--paper); }
+.environment-paper .setup-profile-ring { position: absolute; inset: 0; z-index: -1; opacity: 0; pointer-events: none; }
+.environment-paper .setup-profile-chip.on { background: var(--paper-2); border-color: transparent; color: var(--ink); }
+.environment-paper .setup-profile-chip.on .setup-profile-ring { opacity: 1; }
+.environment-paper .setup-profile-chip.on .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.environment-paper .setup-plan-area { position: relative; padding-top: 10px; }
+.environment-paper .setup-plan-rule { position: absolute; left: 0; top: -2px; width: 100px; height: 12px; }
+.environment-paper .setup-steps { padding-left: 4px; border-left: 1px solid var(--rule-line); }
+.environment-paper .setup-step-pill { display: inline-flex; align-items: center; justify-content: center; gap: 2px; border-radius: 3px; }
+.environment-paper .setup-step-mark { width: 15px; height: 15px; display: inline-block; }
+.environment-paper .setup-step-mark .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.environment-paper .setup-step-pill.is-running { animation: none; }
+.environment-paper .setup-step.is-running { border-left: 2px solid var(--pen-rose); }
+.environment-paper .setup-runtime-log {
+  background-color: var(--paper-2);
+  background-image: repeating-linear-gradient(transparent 0 23px, var(--rule-line) 23px 24px);
+  font-family: var(--font-mono); line-height: 24px;
+}
+.environment-paper .setup-empty-art { display: block; width: 60px; height: 54px; color: var(--danger); margin: 0 auto 8px; }
+.environment-paper .empty > .ui-icon { display: none; }
+@media (max-width: 620px) {
+  .environment-paper .setup-progress { flex-wrap: wrap; }
+  .environment-paper .setup-progress-meta { white-space: normal; overflow-wrap: anywhere; }
+  .environment-paper .setup-cards { grid-template-columns: repeat(auto-fill, minmax(min(168px, 100%), 1fr)); }
+  .environment-paper .setup-step > .grow { min-width: 0; overflow-wrap: anywhere; }
+}
+
 /* ================= 诊断页 ================= */
 .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--sp-4); }
 .diag-item { padding: var(--sp-4); }

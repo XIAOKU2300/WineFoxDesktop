@@ -9,6 +9,7 @@
 import { el, $, ic, esc, loadingState, toast, fmtBytes, fmtSpeed } from "./utils.js";
 import { api } from "./api.js";
 import { store } from "./store.js";
+import { decorativeLine } from "./paper-art.js";
 
 function fmtEta(seconds) {
   if (seconds == null || !isFinite(seconds) || seconds <= 0) return "";
@@ -239,6 +240,7 @@ export class EnvSetupView {
   render() {
     const root = this.root;
     if (!root) return;
+    root.classList.add("environment-paper");
     root.replaceChildren(
       this.renderHeader(),
       el("div", { id: "setup-body", class: "setup-body" }, this.renderBodySections()),
@@ -261,6 +263,7 @@ export class EnvSetupView {
   renderBodySections() {
     if (this.loadError) {
       return [el("div", { class: "empty" }, [
+        decorativeLine("cross", "setup-empty-art"),
         ic("warn"),
         el("div", { class: "empty-title" }, "无法读取环境信息"),
         el("div", { class: "empty-desc" }, esc(this.loadError.message)),
@@ -351,6 +354,7 @@ export class EnvSetupView {
 
   card(label, valueNode, tone) {
     return el("div", { class: "setup-card" + (tone ? " is-" + tone : "") }, [
+      decorativeLine(tone === "ok" ? "check" : "circle", "setup-state-mark"),
       el("div", { class: "setup-card-label" }, esc(label)),
       valueNode,
     ]);
@@ -476,6 +480,7 @@ export class EnvSetupView {
         "aria-checked": this.profile === id ? "true" : "false",
         dataset: { profile: id },
       }, [
+        decorativeLine("circle", "setup-profile-ring"),
         el("span", { class: "setup-profile-name" }, esc(PROFILE_LABELS[id] || id)),
       ]);
       chip.addEventListener("click", () => void this.chooseProfile(id));
@@ -488,7 +493,10 @@ export class EnvSetupView {
     } else if (plan) {
       planArea = this.renderPlanSteps(plan);
     } else {
-      planArea = el("div", { class: "setup-plan-area hint" }, "选择一个档案以生成安装计划。");
+      planArea = el("div", { class: "setup-plan-area hint" }, [
+        decorativeLine("underline", "setup-plan-rule"),
+        "选择一个档案以生成安装计划。",
+      ]);
     }
     // 未配置 ComfyUI 根目录时，普通档案装不了（后端会拒绝），直接给出指引
     const noRoot = !this.summary?.root;
@@ -688,7 +696,12 @@ export class EnvSetupView {
     if (step.error_message) sub.push(el("div", { class: "setup-step-err" }, esc(step.error_message)));
     else if (step.items_total > 0 && !running) sub.push(el("div", { class: "hint" }, esc(`${step.items_done}/${step.items_total} 项完成`)));
     return el("li", { class: "setup-step is-" + (step.status || "pending") }, [
-      el("span", { class: "setup-step-pill is-" + (step.status || "pending") }, esc(this.stepStatusText(step))),
+      el("span", { class: "setup-step-pill is-" + (step.status || "pending") }, [
+        step.status === "success" || step.status === "failed"
+          ? decorativeLine(step.status === "success" ? "check" : "cross", "setup-step-mark")
+          : null,
+        esc(this.stepStatusText(step)),
+      ]),
       el("div", { class: "grow" }, [
         el("div", { class: "setup-step-label" }, esc(localizeStepLabel(step.label))),
         ...sub,
