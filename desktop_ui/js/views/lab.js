@@ -5,6 +5,7 @@
 import { el, $, $$, ic, esc, toast, loadingState, copyText, isDegenerate } from "../utils.js";
 import { roomBridge, debugBridge } from "../utils.js";
 import { store } from "../store.js";
+import { decorativeLine } from "../paper-art.js";
 
 // 代理字符校验：后端（manager.py contains_lone_surrogate）是权威；
 // 前端不做拦截，避免 WebView/IME 对合法中文（BMP CJK）误判为「无法识别的字符」。
@@ -75,6 +76,7 @@ export class LabView {
     if (!state || state === "stopped" || state === "failed") {
       box.replaceChildren(el("div", { class: "empty" }, [
         ic("model"),
+        decorativeLine("empty", "wf-empty-art wf-ink"),
         el("div", { class: "empty-title" }, "暂无房间目录"),
         el("div", { class: "empty-desc" }, "开启房间后可在此查看可用的模型、工作流与 LoRA。"),
       ]));

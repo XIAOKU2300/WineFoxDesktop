@@ -1764,6 +1764,12 @@
 
 /* .lead 仅在 .view-head 内有样式，lab 卡片体内的说明单独修饰 */
 .section-card .lead { color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
+#lab-room-form { border-radius: 0; border-inline: 0; border-color: var(--rule-line); background: var(--paper); box-shadow: none; }
+#lab-room-form:hover { transform: none; }
+#lab-room-form .sec-head { padding-bottom: var(--sp-2); border-bottom: 1px solid var(--rule-line); }
+.chip { border-radius: 3px; background: var(--paper); }
+.chip.lab-debug-chip { border-color: var(--paper-edge); border-bottom-color: var(--pen-rose); background: var(--paper-2); color: var(--ink-soft); }
+.summary-row { border-bottom-color: var(--rule-line); }
 
 @media (max-width: 720px) {
   .summary-row { grid-template-columns: 92px minmax(0, 1fr); gap: var(--sp-2); }
