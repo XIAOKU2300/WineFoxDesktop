@@ -1574,6 +1574,14 @@
 }
 .secret-row .s-name { flex: 1; font-weight: 550; font-size: var(--fs-md); }
 .secret-row .s-desc { font-size: var(--fs-xs); color: var(--muted); }
+.settings-nav { padding: 4px 0; border-right: 1px solid var(--rule-line); }
+.settings-nav button { position: relative; isolation: isolate; min-height: 36px; border-radius: 0; overflow-wrap: anywhere; }
+.settings-nav button[aria-current="true"] { background: transparent; color: var(--link-ink); }
+.settings-main > .section-card { border-radius: 0; border-inline: 0; border-bottom-color: var(--rule-line); background: var(--paper); box-shadow: none; }
+.settings-main > .section-card:hover { transform: none; }
+.settings-main .secret-row { min-width: 0; flex-wrap: wrap; border-radius: 3px; border-left: 2px solid var(--paper-edge); background: var(--paper-2); }
+.settings-main .secret-row .s-name { min-width: 100px; }
+.settings-main .secret-row .s-desc { overflow-wrap: anywhere; }
 
 /* ================= 诊断页 ================= */
 .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--sp-4); }

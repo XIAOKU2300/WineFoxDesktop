@@ -5,6 +5,7 @@
 import { el, $, $$, ic, esc, toast, loadingState, updateBridge, fmtBytesSize, fmtSpeed } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
+import { decorativeLine } from "../paper-art.js";
 
 const RELEASES_URL = "https://github.com/XIAOKU2300/WineFoxDesktop/releases/latest";
 const CHARACTER_SOURCE_ERROR = "角色数据源仅支持 https://safebooru.donmai.us 或 https://danbooru.donmai.us";
@@ -88,6 +89,7 @@ export class SettingsView {
           ["comfyui", "ComfyUI 连接"], ["tls", "TLS"], ["auth", "认证与密钥"], ["ai_provider", "AI 提供商"], ["character_recognition", "角色识别"], ["lora", "网络与 LoRA"], ["defaults", "默认参数"], ["ui", "界面"], ["about", "关于与更新"],
         ].map(([id, label]) => {
           const b = el("button", { type: "button", "aria-current": this.section === id ? "true" : "false", dataset: { sec: id } }, esc(label));
+          b.append(decorativeLine("circle", "wf-section-ring"));
           b.addEventListener("click", () => this.activateSection(id));
           return b;
         })),
@@ -1186,7 +1188,7 @@ export class SettingsView {
       el("div", { class: "section-card" }, [
         el("div", { class: "sec-head" }, [el("h3", {}, "关于与更新"), el("span", { class: "badge neutral" }, "稳定版")]),
         el("div", { class: "sec-body stack-3" }, [
-          el("div", { class: "row wrap gap-3" }, [
+          el("div", { class: "row wrap gap-3 wf-version-labels" }, [
             el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "当前版本"), el("span", { class: "pm-val mono", id: "up-version" }, "—")]),
             el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "作者"), el("span", { class: "pm-val" }, "SakuraFan")]),
             el("div", { class: "pm-block" }, [el("span", { class: "pm-label" }, "更新渠道"), el("span", { class: "pm-val" }, "稳定版")]),
