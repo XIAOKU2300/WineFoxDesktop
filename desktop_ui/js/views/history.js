@@ -5,6 +5,7 @@ import { el, $, $$, ic, esc, fmtRelative, sanitizeName, sanitizeResourceName, de
 import { api } from "../api.js";
 import { store } from "../store.js";
 import { characterBadges, characterReplayParams } from "../character-ui.js";
+import { decorativeLine } from "../paper-art.js";
 
 const PAGE_SIZE = 24;
 
@@ -44,6 +45,7 @@ export class HistoryView {
 
   render() {
     const root = this.root;
+    root.classList.add("history-paper");
     root.innerHTML = "";
     // replaceChildren/append 收到 null 会渲染出文本 "null"，末尾条件项需过滤。
     root.append(...[
@@ -68,6 +70,10 @@ export class HistoryView {
           ]),
         ]),
       ]),
+      this.trash ? el("div", { class: "recycle-banner wf-glass wf-glass-2", role: "status" }, [
+        ic("trashOpen"),
+        el("span", {}, "已删除的记录保留在这里，可恢复或彻底清除。"),
+      ]) : null,
       el("div", { id: "h-body", class: "stack-3" }, [
         el("div", { class: "img-grid" + (this.selectMode ? " select-mode" : ""), id: "h-grid" }, []),
         el("div", { class: "load-more" }, "加载中…"),
@@ -97,7 +103,7 @@ export class HistoryView {
     const trash = this.trash;
     const pageIds = this.selectableIds();
     const allSelected = pageIds.length > 0 && pageIds.every((id) => this.selected.has(id));
-    return el("div", { class: "batch-bar", role: "toolbar", "aria-label": "批量操作" }, [
+    return el("div", { class: "batch-bar wf-glass wf-glass-2", role: "toolbar", "aria-label": "批量操作" }, [
       el("span", { class: "bb-count" }, `已选 ${n} 项`),
       el("button", { class: "btn btn-sm", type: "button", id: "bb-all" }, [ic("check"), esc(allSelected ? "取消全选" : "全选")]),
       trash
@@ -242,6 +248,7 @@ export class HistoryView {
       grid.innerHTML = "";
       if (!items.length) {
         const empty = el("div", { class: "empty", style: "column-span: all" }, [
+          decorativeLine("empty", "history-empty-art"),
           ic(this.trash ? "trashOpen" : "image"),
           el("div", { class: "empty-title" }, this.trash ? "回收站是空的" : this.q ? "没有匹配的记录" : "还没有生成记录"),
           el("div", { class: "empty-desc" }, this.trash ? "删除的历史记录会出现在这里。" : "去「生成」页创建第一张图，或调整搜索条件。"),
@@ -302,6 +309,7 @@ export class HistoryView {
     } else if (hasImage) {
       btns[0].addEventListener("click", async (e) => {
         e.stopPropagation();
+        btns[0].classList.add("fav-pop");
         try {
           if (fav) { await api.unfavoriteHistory(it.id); toast("已取消收藏", "ok"); }
           else { await api.favoriteHistory(it.id); toast("已收藏", "ok"); }
@@ -402,6 +410,7 @@ export class HistoryView {
       } catch (e) { toast("保存失败：" + e.message, "err"); }
     });
     $("#pv-fav", modal)?.addEventListener("click", async () => {
+      $("#pv-fav", modal)?.classList.add("fav-pop");
       try {
         if (it.favorite) { await api.unfavoriteHistory(it.id); it.favorite = false; }
         else { await api.favoriteHistory(it.id); it.favorite = true; }
