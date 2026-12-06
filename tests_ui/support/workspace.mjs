@@ -86,10 +86,14 @@ export async function workspace(settings = {}) {
   async function load(filename) {
     filename = path.resolve(filename);
     if (modules.has(filename)) return modules.get(filename);
-    const mod = new vm.SourceTextModule(await readFile(filename, "utf8"), { context, identifier: filename });
-    modules.set(filename, mod);
-    await mod.link((name, parent) => load(path.resolve(path.dirname(parent.identifier), name)));
-    return mod;
+    // Shared imports must wait for the same link operation before reuse.
+    const linked = (async () => {
+      const mod = new vm.SourceTextModule(await readFile(filename, "utf8"), { context, identifier: filename });
+      await mod.link((name, parent) => load(path.resolve(path.dirname(parent.identifier), name)));
+      return mod;
+    })();
+    modules.set(filename, linked);
+    return linked;
   }
   const apiModule = await load(path.join(root, "desktop_ui/js/api.js")); await apiModule.evaluate();
   const storeModule = await load(path.join(root, "desktop_ui/js/store.js")); await storeModule.evaluate();

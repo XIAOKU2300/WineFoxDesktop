@@ -45,6 +45,81 @@ test("T11 reduced result reveal leaves the already-loaded image visible without 
   assert.equal(host.children.length, 1);
 });
 
+test("T11 reveal waits for image load, caps its duration, and preserves image transforms", async () => {
+  const env = await workspace();
+  env.window.__wfxReducedMotion = () => false;
+  const originalCreate = env.document.createElement;
+  const animations = [];
+  env.document.createElement = (tag) => {
+    const element = originalCreate(tag);
+    element.animate = (frames, timing) => {
+      const listeners = {};
+      const animation = {
+        frames, timing, cancelled: false,
+        addEventListener(name, callback) { listeners[name] = callback; },
+        cancel() { this.cancelled = true; listeners.cancel?.(); },
+        finish() { listeners.finish?.(); },
+      };
+      animations.push(animation);
+      return animation;
+    };
+    return element;
+  };
+  const { revealResult } = await env.module("desktop_ui/js/paper-art.js");
+  const image = new Element("img");
+  image.complete = false;
+  image.naturalWidth = 0;
+  image.style.transform = "scale(1.4) translate(12px, 8px)";
+  image.style.opacity = ".85";
+  const host = new Element();
+  host.append(image);
+  const cleanup = revealResult(image, host, { duration: 2000 });
+  assert.equal(host.children.length, 1, "no mask before image load");
+  image.complete = true;
+  image.naturalWidth = 832;
+  image.listeners.load();
+  assert.equal(host.children.length, 2, "loaded image receives one temporary mask");
+  assert.equal(animations.length, 1);
+  assert.ok(animations[0].timing.duration <= 640);
+  assert.deepEqual(Object.keys(animations[0].frames[0]), ["clipPath"]);
+  animations[0].finish();
+  assert.equal(host.children.length, 1, "finished reveal removes its mask");
+  assert.equal(image.style.transform, "scale(1.4) translate(12px, 8px)");
+  assert.equal(image.style.opacity, ".85");
+  cleanup();
+  assert.equal(env.timers.size, 0, "cleanup clears its fallback timer");
+});
+
+test("T11 explicit full reveal overrides system reduce while hidden pages create no mask", async () => {
+  const env = await workspace();
+  env.document.documentElement = new Element("html");
+  env.document.documentElement.dataset.motion = "full";
+  env.window.matchMedia = () => ({ matches: true });
+  let count = 0;
+  const originalCreate = env.document.createElement;
+  env.document.createElement = (tag) => {
+    const element = originalCreate(tag);
+    element.animate = () => {
+      count++;
+      return { cancel() {}, addEventListener() {} };
+    };
+    return element;
+  };
+  const { revealResult } = await env.module("desktop_ui/js/paper-art.js");
+  const image = new Element("img");
+  image.complete = true;
+  image.naturalWidth = 832;
+  const host = new Element();
+  host.append(image);
+  const cleanup = revealResult(image, host);
+  assert.equal(count, 1, "explicit full wins over OS reduce");
+  cleanup();
+  env.document.hidden = true;
+  revealResult(image, host);
+  assert.equal(count, 1, "hidden page starts no new animation");
+  assert.equal(host.children.length, 1);
+});
+
 test("T11 generation failure preserves the original detailed error text", async () => {
   const message = "Sampler failed at 40%; retry with fewer steps.";
   for (const name of ["generate", "quickdraw"]) {

@@ -12,8 +12,9 @@ function decorate(root) {
   for (const svg of globalThis.WineFoxLineArt.hydrate(root)) {
     const host = svg.parentElement;
     if (svg.getAttribute("data-wf-line") === "underline") svg.setAttribute("viewBox", "0 24 180 26");
+    if (host?.matches(".canvas-corners")) svg.setAttribute("viewBox", "8 8 164 80");
     if (svg.getAttribute("data-wf-line") === "underline" ||
-        host?.matches(".wf-section-ring, .wf-mode-ring, .wf-candidate-ring")) {
+        host?.matches(".wf-section-ring, .wf-mode-ring, .wf-candidate-ring, .canvas-corners")) {
       svg.setAttribute("preserveAspectRatio", "none");
     }
   }

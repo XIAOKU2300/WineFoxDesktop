@@ -141,8 +141,8 @@ a { color: var(--link-ink); }
 .toast .t-msg { color: var(--ink-soft); }
 /* At most two notifications use blur; older notices remain solid paper. */
 .toast:nth-last-child(n+3) { background: var(--paper); backdrop-filter: none; -webkit-backdrop-filter: none; }
-body:has(.overlay) :is(.topbar, .rail, .gen-progress),
-body:has(.toast) .gen-progress {
+body:has(.overlay) :is(.topbar, .rail, .gen-progress, .lora-drawer, .batch-bar, .recycle-banner),
+body:has(.toast) :is(.gen-progress, .lora-drawer, .batch-bar, .recycle-banner) {
   background: var(--paper);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
