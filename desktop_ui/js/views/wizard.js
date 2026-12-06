@@ -5,13 +5,13 @@
 import { el, $, $$, ic, esc, svgEl, toast } from "../utils.js";
 import { api } from "../api.js";
 import { store } from "../store.js";
+import { decorativeLine } from "../paper-art.js";
 
 const BRAND_MARKUP = '<path d="M4 13c0-5 3.5-9 10-9s10 4 10 9c0 6.5-5 12-10 12S4 19.5 4 13Z" stroke-width="1.6"/><path d="M9.2 13.8c1.6 1.4 3.4 1.4 4.8.2 1.4 1.2 3.2 1.2 4.8-.2" stroke-width="1.5"/><path d="M13 16.4v1.6" stroke-width="1.5" stroke-linecap="round"/>';
-const HERO_MARKUP = '<circle class="sun" cx="122" cy="24" r="13" stroke-width="1.3"/><path d="M18 86h114M18 74h70M26 96h96" stroke-width="1.2" stroke-linecap="round"/><path d="M30 62c10-16 30-20 44-6 14-14 34-10 44 6" stroke-width="1.4" stroke-linecap="round"/><path d="M34 50h56" stroke-width="1" stroke-linecap="round"/>';
 
 function heroArt() {
   return el("div", { class: "hero-art" }, [
-    svgEl("0 0 150 110", HERO_MARKUP, { class: "hero-line", "aria-hidden": "true" }),
+    decorativeLine("empty", "hero-line wizard-welcome-art"),
   ]);
 }
 
@@ -50,10 +50,10 @@ export class Wizard {
     const root = $("#wizard-root");
     const step = this.steps[this.index];
     root.innerHTML = "";
-    root.append(el("div", { class: "wizard" }, [
+    root.append(el("div", { class: "wizard wizard-notebook wf-paper" }, [
       el("div", { class: "wizard-top" }, [
         el("div", { class: "brand" }, [
-          svgEl("0 0 28 28", BRAND_MARKUP, { class: "brand-mark", "aria-hidden": "true" }),
+          svgEl("0 0 28 28", BRAND_MARKUP, { class: "brand-mark", "aria-hidden": "true", focusable: "false" }),
           el("div", { class: "w-title" }, "WineFox Desktop 首次设置"),
         ]),
         el("span", { class: "w-step" }, `第 ${this.index + 1} / ${this.steps.length} 步`),
@@ -61,7 +61,10 @@ export class Wizard {
       el("div", { class: "wizard-body" }, [
         el("aside", { class: "wizard-rail", "aria-label": "向导步骤" }, this.steps.map((s, i) =>
           el("div", { class: "w-step" + (i === this.index ? " active" : i < this.index ? " done" : ""), role: "listitem" }, [
-            el("span", { class: "w-num", "aria-hidden": "true" }, i < this.index ? "✓" : String(i + 1)),
+            el("span", { class: "w-num", "aria-hidden": "true" }, [
+              decorativeLine("circle", "wizard-step-ring"),
+              i < this.index ? decorativeLine("check", "wizard-step-check") : String(i + 1),
+            ]),
             el("span", {}, s.title),
           ]))),
         el("div", { class: "wizard-main" }, [
@@ -330,6 +333,12 @@ export class Wizard {
     const s = steps[i];
     if (!s) return;
     s.className = "probe-step " + status;
+    const marker = s.querySelector(".p-ico");
+    if (marker) {
+      marker.replaceChildren(...(status === "ok" || status === "fail"
+        ? [decorativeLine(status === "ok" ? "check" : "cross", "wizard-probe-mark")]
+        : []));
+    }
     let d = s.querySelector(".p-detail");
     if (!d) { d = el("div", { class: "p-detail" }); s.append(d); }
     d.textContent = detail || "";

@@ -728,6 +728,73 @@
 .summary-table th, .summary-table td { text-align: left; padding: 8px var(--sp-3); border-bottom: 1px solid var(--hairline); vertical-align: top; }
 .summary-table th { color: var(--muted); font-weight: 550; width: 150px; }
 
+.wizard.wizard-notebook { position: fixed; background-color: var(--paper); }
+.wizard-notebook .wizard-top, .wizard-notebook .wizard-foot {
+  background: var(--paper); border-color: var(--paper-edge); -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.wizard-notebook .wizard-rail {
+  position: relative; background-color: var(--paper-2);
+  background-image: repeating-linear-gradient(transparent 0 31px, var(--rule-line) 31px 32px);
+  -webkit-backdrop-filter: none; backdrop-filter: none; border-right-color: var(--paper-edge);
+}
+.wizard-notebook .wizard-main { background-image: linear-gradient(90deg, transparent 15px, var(--rule-line) 15px 16px, transparent 16px); }
+.wizard-notebook .wizard-page { transform-origin: 12% 50%; animation: wizardPageTurn 320ms var(--ease-pen) backwards; }
+.wizard-notebook .wizard-rail .w-step { position: relative; min-height: 42px; overflow: visible; }
+.wizard-notebook .wizard-rail .w-step:not(:last-child)::after {
+  content: ""; position: absolute; left: 23px; top: 31px;
+  height: calc(100% - 19px); width: 1px; background: var(--pencil); opacity: .58; pointer-events: none;
+}
+.wizard-notebook .w-num {
+  position: relative; z-index: 1; width: 24px; height: 24px; border: none; color: var(--ink-soft); background: var(--paper-2);
+}
+.wizard-notebook .wizard-step-ring { position: absolute; inset: -2px; width: 28px; height: 28px; }
+.wizard-notebook .wizard-step-ring svg { overflow: visible; transform: scaleY(2.6); }
+.wizard-notebook .wizard-step-check { width: 20px; height: 20px; color: var(--success); }
+.wizard-notebook .w-step.done .w-num, .wizard-notebook .w-step.active .w-num { background: var(--paper-2); color: var(--ink); }
+.wizard-notebook .w-step.active .wizard-step-ring .wf-line-stroke {
+  stroke: var(--pen-rose); animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both;
+}
+.wizard-notebook .w-step.done .wizard-step-ring .wf-line-stroke { stroke: var(--pen-green); }
+.wizard-notebook .wizard-page :is(.card, .welcome-item, .family-option) {
+  border-radius: 4px; border-color: var(--paper-edge); background: var(--paper);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.wizard-notebook .welcome-item { border-left: 2px solid var(--paper-edge); }
+.wizard-notebook .hero-art { width: min(260px, 100%); height: 156px; padding: 0; flex: none; }
+.wizard-notebook .wizard-welcome-art, .wizard-notebook .hero-art svg { width: 100%; height: 100%; }
+.wizard-notebook .hero-art .wf-line-stroke { animation: wf-ink-draw 620ms var(--ease-pen) calc(var(--wf-stroke-order, 0) * 55ms) both; }
+.wizard-notebook .probe-step { border-radius: 4px; background: var(--paper); border-color: var(--paper-edge); }
+.wizard-notebook .probe-step .p-ico { width: 24px; height: 24px; }
+.wizard-notebook .probe-step .p-ico svg { width: 100%; height: 100%; }
+.wizard-notebook .probe-step :is(.p-label, .p-detail) { min-width: 0; overflow-wrap: anywhere; }
+.wizard-notebook .wizard-probe-mark { display: block; width: 20px; height: 20px; }
+.wizard-notebook .probe-step.ok .p-ico::after, .wizard-notebook .probe-step.fail .p-ico::after { content: none; }
+.wizard-notebook .wizard-probe-mark .wf-line-stroke { animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both; }
+.wizard-notebook .probe-step.running .p-ico::after {
+  width: 14px; height: 1px; border: 0; border-radius: 0; background: var(--pen-rose);
+  animation: wizardProbeWait 1500ms var(--ease-pen) infinite;
+}
+.wizard-notebook .family-option[aria-pressed="true"] { border-left: 3px solid var(--pen-rose); }
+@keyframes wizardPageTurn {
+  from { opacity: .35; transform: translateX(9px) rotate(.25deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes wizardProbeWait {
+  0%, 100% { opacity: .4; transform: scaleX(.35); }
+  55% { opacity: 1; transform: scaleX(1); }
+}
+@media (max-width: 720px) {
+  .wizard-notebook .wizard-top { min-height: 56px; height: auto; padding: 8px 12px; flex-wrap: wrap; gap: 4px 12px; }
+  .wizard-notebook .wizard-top .brand { flex: 1 1 230px; }
+  .wizard-notebook .wizard-top .w-title { font-size: var(--fs-md); overflow-wrap: anywhere; }
+  .wizard-notebook .wizard-top .w-step { padding: 0; }
+  .wizard-notebook .wizard-page { padding: 24px 18px; }
+  .wizard-notebook .wizard-foot { padding: 12px; flex-wrap: wrap; }
+  .wizard-notebook .wizard-foot .btn { min-width: 0; }
+  .wizard-notebook .probe-step { flex-wrap: wrap; }
+  .wizard-notebook .probe-step .p-detail { flex-basis: 100%; padding-left: 36px; }
+}
+
 /* ================= 历史 / 收藏：瀑布流 ================= */
 .img-grid {
   columns: 13rem;          /* 每列最小 ~208px，列数随窗口自适应，天然瀑布 */
