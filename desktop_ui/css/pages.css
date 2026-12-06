@@ -841,6 +841,22 @@
 .character-name-editor { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
 .character-name-editor .input { flex: 1 1 180px; min-width: 0; }
 .character-name-error { flex-basis: 100%; }
+.character-thumb {
+  border: 3px solid var(--paper);
+  outline: 1px solid var(--paper-edge);
+  border-radius: 2px;
+  box-shadow: 1px 2px 3px color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.character-match-copy b, .character-library-copy h3 { position: relative; width: fit-content; max-width: 100%; padding-bottom: 4px; }
+.character-result-tags .badge { position: relative; border-radius: 3px; padding-bottom: 5px; background: var(--paper-2); }
+.wf-character-rule { position: absolute; bottom: -3px; left: 0; width: min(100%, 180px); height: 10px; }
+.character-result-tags .badge .wf-character-rule svg { width: 100%; height: 100%; }
+.character-candidate { position: relative; }
+.wf-candidate-ring { position: absolute; inset: 15px -3px -3px; width: auto; height: auto; opacity: 0; }
+.character-candidate:has(option:checked:not([value=""])) .wf-candidate-ring { opacity: 1; }
+.character-candidate:has(option:checked:not([value=""])) .wf-candidate-ring .wf-line-stroke {
+  animation: wf-ink-draw var(--dur-stroke) var(--ease-pen) both;
+}
 @media (max-width: 1000px) {
   .character-library-item { grid-template-columns: 64px minmax(0, 1fr); align-items: start; }
   .character-library-actions { grid-column: 2; }

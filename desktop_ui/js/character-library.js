@@ -2,6 +2,7 @@ import { el, $, ic, copyText, loadingState, toast } from "./utils.js";
 import { api } from "./api.js";
 import { store } from "./store.js";
 import { characterName, characterTags, characterThumb, characterDegradedMessage } from "./character-ui.js";
+import { decorativeLine } from "./paper-art.js";
 
 export class CharacterLibrary {
   constructor() {
@@ -64,7 +65,7 @@ export class CharacterLibrary {
       characterThumb(item),
       el("div", { class: "character-library-copy" }, [
         el("div", { class: "row wrap gap-2" }, [
-          el("h3", {}, characterName(item)),
+          el("h3", {}, [characterName(item), decorativeLine("underline", "wf-character-rule wf-ink")]),
           item.user_zh_names?.length ? el("span", { class: "badge neutral" }, "手动中文名") : null,
         ]),
         el("span", { class: "text-xs text-muted" }, item.work_tag || "未记录作品"),

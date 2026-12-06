@@ -1,4 +1,5 @@
 import { el, ic } from "./utils.js";
+import { decorativeLine } from "./paper-art.js";
 
 export const CHARACTER_SOURCES = { cache: "本地记录", wiki: "公开角色资料", llm: "AI 候选已核验" };
 
@@ -36,7 +37,7 @@ export function characterThumb(item, className = "") {
 export function characterBadges(recognition, id) {
   const items = Array.isArray(recognition?.matches) ? recognition.matches : [];
   return el("div", { id, class: "character-result-tags", hidden: !items.length, "aria-label": "实际识别的角色" },
-    items.map((item) => el("span", { class: "badge", title: characterTags(item) }, [ic("image"), characterName(item)])));
+    items.map((item) => el("span", { class: "badge", title: characterTags(item) }, [ic("image"), characterName(item), decorativeLine("underline", "wf-character-rule wf-ink")])));
 }
 
 export function characterReplayParams(recognition) {
