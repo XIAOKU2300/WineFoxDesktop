@@ -9,6 +9,14 @@ export function navRing() {
 
 function decorate(root) {
   if (!root?.querySelectorAll) return;
+  for (const svg of globalThis.WineFoxLineArt.hydrate(root)) {
+    const host = svg.parentElement;
+    if (svg.getAttribute("data-wf-line") === "underline") svg.setAttribute("viewBox", "0 24 180 26");
+    if (svg.getAttribute("data-wf-line") === "underline" ||
+        host?.matches(".wf-section-ring, .wf-mode-ring, .wf-candidate-ring")) {
+      svg.setAttribute("preserveAspectRatio", "none");
+    }
+  }
   const headings = [...root.querySelectorAll(".view-head, .panel-head, .topbar")];
   if (root.matches?.(".view-head, .panel-head, .topbar")) headings.unshift(root);
   for (const heading of headings) {
@@ -23,6 +31,7 @@ function decorate(root) {
     heading.append(line);
   }
   for (const path of root.querySelectorAll(".check .box svg path")) path.setAttribute("pathLength", "1");
+  for (const path of root.querySelectorAll(".cell-btn svg path, .fav-dot svg path, .fav-pop svg path")) path.setAttribute("pathLength", "1");
 }
 
 export function startDecorations() {
