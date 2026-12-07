@@ -208,9 +208,11 @@ async def handle_ai_test_model(request: web.Request) -> web.Response:
         reply = await client.test_completion(model)
         if not isinstance(reply, str) or not reply.strip():
             raise ValueError("模型未返回有效回复")
-    except Exception:  # noqa: BLE001 - 第三方异常可能包含请求凭据
+    except Exception as exc:  # noqa: BLE001 - 第三方异常可能包含请求凭据
         if hasattr(config, "record_ai_test_result"):
             await config.record_ai_test_result(token, success=False)
+        if getattr(exc, "status", None) == 429:
+            raise AppError(502, "ai_provider_error", "请求太频繁，请稍等一分钟再测试") from None
         raise AppError(502, "ai_provider_error", "模型测试失败，请检查服务地址、模型和密钥后重试") from None
     tested = (
         await config.record_ai_test_result(token, success=True)
@@ -221,6 +223,7 @@ async def handle_ai_test_model(request: web.Request) -> web.Response:
         "model": model,
         "latency_ms": int((_time.monotonic() - started) * 1000),
         "reply": reply,
+        "reasoning": client.uses_reasoning(model),
         "tested": tested,
     })
 

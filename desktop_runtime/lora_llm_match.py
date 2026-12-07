@@ -21,7 +21,8 @@ from .llm_client import OpenAICompatibleLLMClient, resolve_provider
 
 logger = logging.getLogger("winefox.runtime.lora_llm_match")
 
-_MATCH_CACHE_VERSION = 3
+# 4: earlier versions also stored failed AI requests as "no match".
+_MATCH_CACHE_VERSION = 4
 _CONFIDENCE_THRESHOLD = 0.92
 _CACHE_DIR_NAME = "lora_llm_cache"
 _FAMILIES = frozenset({"anima", "illustrious"})
@@ -286,6 +287,8 @@ class LoraLlmMatchService:
                 continue
             except Exception as exc:
                 logger.info("LoRA 匹配 LLM 请求失败(第 %s 次): %s", attempt, _safe_error(exc))
+                if getattr(exc, "status", None) in {401, 403, 429}:
+                    break
                 continue
             if not content:
                 continue
@@ -430,6 +433,9 @@ class LoraLlmMatchService:
             separators=(",", ":"),
         )
         result = await self._call_llm_json(_SYSTEM_PROMPT, payload, max_tokens=140)
+        if not result:
+            # No usable AI answer is not a "no match"; leave it uncached so it can recover.
+            return {"matched": None, "reason": "提示词 AI 暂时不可用", "used_cache": False}
         result_key = str(result.get("key") or "").strip()
         try:
             confidence = float(result.get("confidence") or 0)

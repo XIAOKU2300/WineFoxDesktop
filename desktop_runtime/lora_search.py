@@ -1811,6 +1811,8 @@ class LoraSearchService:
                 content = self._llm_content(data)
             except Exception as exc:
                 logger.info("LoRA 搜索 LLM JSON 请求失败(第 %s 次): %s", attempt, _safe_error(exc))
+                if getattr(exc, "status", None) in {401, 403, 429}:
+                    break
                 continue
             if not content:
                 continue

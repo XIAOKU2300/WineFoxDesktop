@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
 import aiohttp
 
+from winefox_core.prompt_service import extract_llm_text
+
+# max_tokens also counts hidden reasoning, so a reasoning model can spend a small
+# limit before writing any reply. The limit is a ceiling: unused tokens cost nothing.
+REASONING_HEADROOM_TOKENS = 3000
+_reasoning_models: set[tuple[str, str]] = set()
+
 
 class AIProviderError(RuntimeError):
     """A public diagnostic that never includes response bodies or credentials."""
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, status: int | None = None):
         self.safe_message = message
+        self.status = status
         super().__init__(message)
 
 
@@ -27,6 +36,22 @@ async def _read_response(response: aiohttp.ClientResponse, limit: int = 2 * 1024
             raise AIProviderError("AI 提供商响应过大")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _reply_exhausted(data: Mapping[str, Any]) -> bool:
+    """True when the token limit ran out before any visible reply was written."""
+    choices = data.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    if not isinstance(choice, Mapping) or choice.get("finish_reason") != "length":
+        return False
+    text = extract_llm_text(data)
+    return not re.sub(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", "", text, flags=re.I | re.S).strip()
+
+
+def _used_reasoning(data: Mapping[str, Any]) -> bool:
+    usage = data.get("usage")
+    details = usage.get("completion_tokens_details") if isinstance(usage, Mapping) else None
+    return bool(isinstance(details, Mapping) and details.get("reasoning_tokens")) or _reply_exhausted(data)
 
 
 @dataclass(frozen=True)
@@ -164,22 +189,37 @@ class OpenAICompatibleLLMClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         timeout = aiohttp.ClientTimeout(total=self.timeout_seconds, connect=min(15.0, self.timeout_seconds))
+        limit = max(128, min(int(max_tokens), 2000))
+        known_reasoning = self.uses_reasoning(model_name)
         payload = {
             "model": model_name,
             "messages": messages,
-            "max_tokens": max(128, min(int(max_tokens), 2000)),
+            "max_tokens": limit + (REASONING_HEADROOM_TOKENS if known_reasoning else 0),
             "temperature": max(0.0, min(float(temperature), 2.0)),
             "stream": False,
         }
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            async with session.post(self.endpoint, json=payload) as response:
-                raw = await _read_response(response)
-                if response.status >= 400:
-                    raise AIProviderError(f"AI 提供商请求失败（HTTP {response.status}）")
-                try:
-                    data = json.loads(raw.decode(response.charset or "utf-8"))
-                except (ValueError, UnicodeDecodeError) as exc:
-                    raise AIProviderError("AI 提供商返回了无效 JSON") from exc
+            data = await self._post_completion(session, payload)
+            if _used_reasoning(data):
+                _reasoning_models.add((self.endpoint, model_name))
+            if not known_reasoning and _reply_exhausted(data):
+                payload["max_tokens"] = limit + REASONING_HEADROOM_TOKENS
+                data = await self._post_completion(session, payload)
+        return data
+
+    def uses_reasoning(self, model: str) -> bool:
+        """Whether this model has spent hidden reasoning tokens since the app started."""
+        return (self.endpoint, str(model or "").strip()) in _reasoning_models
+
+    async def _post_completion(self, session: aiohttp.ClientSession, payload: dict[str, Any]) -> dict[str, Any]:
+        async with session.post(self.endpoint, json=payload) as response:
+            raw = await _read_response(response)
+            if response.status >= 400:
+                raise AIProviderError(f"AI 提供商请求失败（HTTP {response.status}）", status=response.status)
+            try:
+                data = json.loads(raw.decode(response.charset or "utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise AIProviderError("AI 提供商返回了无效 JSON") from exc
         if not isinstance(data, dict):
             raise AIProviderError("AI 提供商返回格式无效")
         if data.get("error"):
@@ -230,10 +270,5 @@ class OpenAICompatibleLLMClient:
             temperature=0.0,
             inject_system=False,
         )
-        choices = data.get("choices") if isinstance(data, dict) else None
-        message = choices[0].get("message") if isinstance(choices, list) and choices else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
-            reasoning = message.get("reasoning_content") if isinstance(message, dict) else None
-            content = str(reasoning or "") if isinstance(reasoning, str) else ""
-        return content.strip()[:200]
+        # Generation ignores hidden reasoning, so it must not count as a reply here either.
+        return "" if _reply_exhausted(data) else extract_llm_text(data).strip()[:200]

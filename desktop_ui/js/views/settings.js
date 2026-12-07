@@ -777,7 +777,7 @@ export class SettingsView {
     this.setAiModelStatus("正在测试模型…");
     try {
       const result = await api.aiTestModel(this.aiTestPayload());
-      this.setAiModelStatus(`测试通过 · ${result.model} · ${result.latency_ms}ms · 回复「${(result.reply || "").slice(0, 40) || "—"}」`);
+      this.setAiModelStatus(`测试通过 · ${result.model} · ${result.latency_ms}ms · 回复「${(result.reply || "").slice(0, 40) || "—"}」${result.reasoning ? " · 这个模型会先思考再回答，出图前等待更久、用量更多" : ""}`);
     } catch (e) {
       this.setAiModelStatus("测试失败：" + e.message, "err");
     } finally {

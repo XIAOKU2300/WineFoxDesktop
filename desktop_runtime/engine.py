@@ -1884,7 +1884,11 @@ class DesktopEngine:
                         service.process(raw), timeout=PROMPT_AI_TIMEOUT_SECONDS,
                     )
                     if result.source != "llm" and provider.get("enabled"):
-                        result.warnings = ["提示词 AI 暂时不可用，已使用原始提示词"]
+                        limited = any("HTTP 429" in warning for warning in result.warnings)
+                        result.warnings = [
+                            "提示词 AI 请求太频繁，已使用原始提示词，请稍等一分钟再试" if limited
+                            else "提示词 AI 暂时不可用，已使用原始提示词"
+                        ]
                 except asyncio.TimeoutError:
                     result = await PromptService(config={"family": family}).process(raw)
                     result.warnings = ["提示词 AI 响应超时，已使用原始提示词"]
