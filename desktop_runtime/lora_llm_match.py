@@ -29,7 +29,7 @@ _FAMILIES = frozenset({"anima", "illustrious"})
 
 _SYSTEM_PROMPT = (
     "Match a user's image request to the best installed LoRA from the provided candidates. "
-    "Use ONLY the provided candidates. Match ONLY when the user explicitly names that character, one of its aliases, a search_alias from a previously selected import, a trigger word, or a clear romanization/translation of a provided name. "
+    "Use ONLY the provided candidates. Match ONLY when the user explicitly uses one of its names, a trigger, or a clear romanization/translation of a provided name. "
     "Do NOT infer from franchise/source words, art style, gender tags, generic visual tags, or the fact that a candidate exists. "
     "If the request mentions a different character that is not in the candidates, return no match. "
     "Return ONLY JSON: {\"key\": string, \"confidence\": number, \"matched_text\": string, \"reason\": string}. "
@@ -223,6 +223,25 @@ class LoraLlmMatchService:
         pub["key"] = self._candidate_stable_key(candidate, fingerprint)
         pub["fingerprint"] = fingerprint
         return pub
+
+    def _request_candidate(self, public: dict) -> dict:
+        """The short form sent to the AI: one key plus distinct names and triggers."""
+        names: dict[str, str] = {}
+        for value in (
+            public["character"], *public["aliases"], *public["search_aliases"],
+            *public["match_terms"], public["name"], public["title"],
+        ):
+            marker = self._normalize_profile_match_key(value)
+            if marker:
+                names.setdefault(marker, value)
+        triggers = [
+            value for value in public["trigger_words"]
+            if not self._is_generic_match_term(value) and self._normalize_profile_match_key(value) not in names
+        ]
+        item = {"key": public["key"], "names": list(names.values())[:8]}
+        if triggers:
+            item["triggers"] = triggers[:3]
+        return item
 
     def _find_candidate(self, candidates: list, public_candidates: list, result_key: str):
         key = str(result_key or "").strip()
@@ -428,7 +447,7 @@ class LoraLlmMatchService:
                     }
 
         payload = json.dumps(
-            {"user_prompt": prompt, "candidates": public_candidates},
+            {"user_prompt": prompt, "candidates": [self._request_candidate(item) for item in public_candidates]},
             ensure_ascii=False,
             separators=(",", ":"),
         )

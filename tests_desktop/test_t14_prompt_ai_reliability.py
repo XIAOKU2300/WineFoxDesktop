@@ -112,6 +112,26 @@ class LoraMatchCache(ProviderCase):
         self.assertTrue((await self.match())["used_cache"])
         self.assertEqual(len(self.limits), 1)
 
+    async def test_request_stays_small_with_many_loras(self):
+        candidates = [{
+            "key": f"hero {index}", "character": f"Hero {index}", "name": f"hero_{index}",
+            "lora_name": f"hero_{index}.safetensors", "aliases": [f"英雄{index}", f"Hero {index}"],
+            "trigger_words": [f"hero {index}", "1girl", "blue hair"], "tags": ["character"] * 20,
+        } for index in range(200)]
+        sent = []
+        client = SimpleNamespace(complete=None)
+
+        async def complete(messages, **kwargs):
+            sent.append(messages[1]["content"])
+            return {"choices": [{"message": {"content": json.dumps({
+                "key": "hero 199", "confidence": 0.99, "matched_text": "英雄199"})}}]}
+
+        client.complete = complete
+        self.service.llm_client_factory = lambda *args, **kwargs: client
+        result = await self.service.match(prompt="英雄199在海边", candidates=candidates, limit=200)
+        self.assertEqual(result["matched"]["lora_name"], "hero_199.safetensors")
+        self.assertLess(len(sent[0]), 200 * 100)
+
     async def test_rate_limit_is_not_retried_immediately(self):
         self.status = 429
         await self.match()

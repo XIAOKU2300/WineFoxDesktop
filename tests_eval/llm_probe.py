@@ -36,7 +36,7 @@ CHARACTER_QUERIES = {
 }
 SEARCH_QUERIES = ("维里奈", "原神 闲云", "岩泽雅美", "鸣潮 爱弥斯")
 # The first two limits mirror the hard-coded callers in lora_library / lora_search.
-LORA_MATCH_SECONDS = 6.0
+LORA_MATCH_SECONDS = 10.0
 SEARCH_PLAN_SECONDS = 5.0
 
 

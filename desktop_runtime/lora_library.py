@@ -86,6 +86,20 @@ def _clean_list(values: Any) -> list[str]:
     return result
 
 
+# How many installed LoRAs the prompt AI may choose from in one request.
+LLM_CANDIDATE_LIMIT = 300
+LLM_MATCH_TIMEOUT_SECONDS = 10.0
+
+
+def _text_pieces(text: str) -> set[str]:
+    """Latin words plus CJK character pairs, for a cheap overlap score."""
+    text = str(text or "").lower()
+    pieces = set(re.findall(r"[a-z0-9]{3,}", text))
+    for run in re.findall(r"[\u3040-\u30ff\u3400-\u9fff]{2,}", text):
+        pieces.update(run[index:index + 2] for index in range(len(run) - 1))
+    return pieces
+
+
 class LoraLibraryService:
     """本地库编排服务。删除只删索引且文件移入可恢复目录；隔离可恢复且仅回原位。"""
 
@@ -967,7 +981,9 @@ class LoraLibraryService:
         except Exception:
             return 0
 
-    def _llm_candidates(self, service, family: str, assets: dict, is_eligible: Callable) -> list[dict]:
+    def _llm_candidates(
+        self, service, family: str, assets: dict, is_eligible: Callable, prompt: str = "",
+    ) -> list[dict]:
         """从当前 family 已装/未禁用/未隔离且文件在库的档案构造 LLM 候选。
 
         候选携带解析所需的元数据，但送进 LLM 的净化载荷只含公开安全字段。
@@ -999,13 +1015,20 @@ class LoraLibraryService:
                 "nsfw": bool((asset.info or {}).get("nsfw") if asset else extra.get("nsfw")),
                 "disabled": bool(asset.disabled if asset else False),
             })
-        return candidates[:8]
+        if len(candidates) > LLM_CANDIDATE_LIMIT:
+            # Over the cap, keep the names that share the most text with the prompt.
+            wanted = _text_pieces(prompt)
+            candidates.sort(key=lambda item: -len(wanted & _text_pieces(" ".join([
+                item["character"], item["name"], item["title"],
+                *map(str, item["aliases"]), *map(str, item["search_aliases"]),
+            ]))))
+        return candidates[:LLM_CANDIDATE_LIMIT]
 
     async def _llm_rescue(self, service, prompt: str, family: str, assets: dict, is_eligible: Callable, limit: int) -> dict | None:
         llm = self.llm_service
         if llm is None or not llm.llm_enabled():
             return None
-        candidates = self._llm_candidates(service, family, assets, is_eligible)
+        candidates = self._llm_candidates(service, family, assets, is_eligible, prompt)
         if not candidates:
             return None
         try:
@@ -1014,8 +1037,8 @@ class LoraLibraryService:
                 candidates=candidates,
                 family=family,
                 revision=self._family_revision(family),
-                limit=max(1, min(int(limit or 5), 8)),
-            ), timeout=6.0)
+                limit=len(candidates),
+            ), timeout=LLM_MATCH_TIMEOUT_SECONDS)
         except Exception:
             return None
         if not isinstance(result, dict):

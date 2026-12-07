@@ -362,7 +362,7 @@ class T1ResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["suggestions"][0]["source"], "llm")
         self.assertEqual(metadata["suggestions"][0]["name"], "miku.safetensors")
 
-    async def test_llm_timeout_degrades_and_every_call_is_bounded_by_six_seconds(self):
+    async def test_llm_timeout_degrades_and_every_call_is_bounded_by_ten_seconds(self):
         self.seed()
         self.engine.config.snapshot = lambda: {"character_recognition": {"enabled": False}}
         llm = _Llm(error=TimeoutError("test timeout"))
@@ -378,7 +378,7 @@ class T1ResolutionTests(unittest.IsolatedAsyncioTestCase):
             loaders, metadata, _ = await self.generate("Hatsune singer")
         self.assertEqual(loaders, [])
         self.assertTrue(observed)
-        self.assertTrue(all(0 < timeout <= 6 for timeout in observed))
+        self.assertTrue(all(0 < timeout <= 10 for timeout in observed))
         self.assertEqual(metadata["source"], "none")
 
     async def test_profile_edit_changes_the_revision_passed_to_llm(self):

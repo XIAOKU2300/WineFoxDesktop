@@ -504,6 +504,37 @@ class TestMatchPreviewLlm(LoraLibraryServiceBase):
         result = await self.svc.match_preview("一只蓝色小猫在草地上玩耍", family="illustrious")
         self.assertEqual(result["matches"], [])
 
+    async def test_llm_sees_every_installed_lora(self):
+        for index in range(30):
+            name = f"hero_{index:02d}.safetensors"
+            self._weight_file(name)
+            self._seed_profile("illustrious", f"hero {index:02d}", f"Hero Number{index:02d}",
+                               aliases=[f"heronumber{index:02d}"], lora_name=name)
+        seen = []
+
+        class Recorder(FakeLlmMatchService):
+            async def match(self, *, prompt, candidates, limit=5, **kwargs):
+                seen.extend(candidates[:limit])
+                return {"matched": None}
+
+        self.svc.llm_service = Recorder(enabled=True)
+        await self.svc.match_preview("一只蓝色小猫在草地上玩耍", family="illustrious")
+        self.assertEqual(len({item["lora_name"] for item in seen}), 30)
+
+    async def test_llm_candidate_cap_keeps_names_found_in_prompt(self):
+        from unittest.mock import patch
+
+        for index in range(6):
+            self._seed_profile("illustrious", f"hero {index}", f"Hero Number{index}",
+                               aliases=["小猫骑士团"] if index == 5 else [f"heronumber{index}"],
+                               lora_name=f"hero_{index}.safetensors")
+        service = self.svc._build_service()
+        with patch("desktop_runtime.lora_library.LLM_CANDIDATE_LIMIT", 2):
+            items = self.svc._llm_candidates(
+                service, "illustrious", {}, lambda name: True, "蓝色小猫在草地上玩耍")
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["lora_name"], "hero_5.safetensors")
+
     async def test_llm_candidates_exclude_disabled_assets(self):
         path = self._weight_file("disabled_hero.safetensors")
         rec = self._register("disabled_hero.safetensors", display_name="Disabled Hero")
