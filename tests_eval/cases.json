@@ -1,0 +1,352 @@
+{
+  "schema_version": 1,
+  "title": "WineFoxDesktop T13 real environment evaluation",
+  "baseline": "31e2b14",
+  "frozen_date": "2026-12-06",
+  "fixed_seeds": [2026120601, 2026120602],
+  "defaults": {
+    "kind": "generation",
+    "endpoint": "/api/v1/jobs",
+    "payload": {"mode": "txt2img", "width": 832, "height": 1216, "include_character_appearance": false},
+    "workflow_by_family": {"illustrious": "finish_illustrious_fast_api.json", "anima": "finish_optimized_api.json"},
+    "negative_prompt": "nsfw, nude, underwear, sexual content, child, teenager, watermark, text, logo",
+    "no_ai_control": false,
+    "ui_sample": false
+  },
+  "execution_contract": {
+    "merge_order": ["defaults.payload", "family and workflow", "case.payload", "expanded case.prompt", "fixed seed"],
+    "seed_policy": "Run each case with both fixed seeds. A rejection or preview receives a seed-labelled record but does not require an image.",
+    "long_input_policy": "input_transform.repeat expands prompt before submission; retain the effective input length and full input in results.",
+    "reference_policy": "reference_case identifies an earlier generated evaluation image with the same seed. Upload its bytes through WineFox multipart /api/v1/uploads. Never use unrelated user files or internet images.",
+    "workflow_policy": "Use the exact named workflow. If catalog reports missing nodes/models, record unverified with evidence. Do not substitute a different workflow.",
+    "lora_policy": "Resolve names against catalog full relative paths, allowing separator normalization only. Do not choose another asset if absent.",
+    "ai_control_policy": "For no_ai_control=true cases, disable ai_provider.enabled and vision_provider.enabled through the isolated settings API. Keep workflow, seed, dimensions, LoRAs, aliases, negative prompt and reference bytes identical.",
+    "alias_policy": "Capture scan-only library state and preview results before applying the explicit aliases below. Apply aliases only in the isolated WineFox database via PATCH library/{id}. Never modify model files or default strengths.",
+    "timeout_policy": "A43 uses an owned loopback HTTP fixture that delays a completion response beyond a saved timeout of 5 seconds. Restore saved provider settings in finally. Mark fixture calls separately from real AI usage.",
+    "count_policy": "46 total cases including expected rejection and recognition-only cases; 24 cases select the no-AI control. Count actual generated files and every real AI request against the batch limits."
+  },
+  "inventory_loras": {
+    "pixel": {"name": "pixel-Illustrius.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v0-9", "aliases": ["像素风", "像素画"], "role": "像素画风格", "triggers": ["pixel"], "trigger_evidence": "safetensors ss_output_name=pixel and ss_tag_frequency pixel=100"},
+    "lighting": {"name": "S1 Dramatic Lighting Illustrious_V2.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v1-0", "aliases": ["戏剧光影", "戏剧灯光"], "role": "戏剧光影风格", "triggers": ["s1_dram"], "trigger_evidence": "safetensors ss_tag_frequency s1_dram=478"},
+    "detail": {"name": "addDetail_Aesthetic.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v1-0", "aliases": ["美学细节增强"], "role": "细节增强", "triggers": [], "trigger_evidence": "No author trigger confirmed; do not invent one"},
+    "tifa": {"name": "Tifa_Lockhart_Final_Fantasy_VII.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v1-0", "aliases": ["蒂法", "蒂法洛克哈特", "Tifa Lockhart"], "role": "最终幻想七蒂法", "triggers": ["tifa lockhart (final fantasy vii)"], "trigger_evidence": "safetensors ss_tag_frequency exact identity tag=167"},
+    "xianyun": {"name": "genshin-xianyun-ingame-illustriousxl-lora-nochekaiser.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v1-0", "aliases": ["闲云", "留云借风真君", "Xianyun"], "role": "原神闲云", "triggers": ["xianyun"], "trigger_evidence": "safetensors ss_tag_frequency xianyun=1000"},
+    "candace": {"name": "genshin-candace-ingame-illustriousxl-lora-nochekaiser.safetensors", "family": "illustrious", "verified_exists": true, "metadata_base": "sdxl_base_v1-0", "aliases": ["坎蒂丝", "Candace"], "role": "原神坎蒂丝", "triggers": ["genshin candace", "candace"], "trigger_evidence": "safetensors ss_tag_frequency both tags=1000"},
+    "anima_pose": {"name": "Anima/Anima_动态姿势滑块_DynamicPoser.safetensors", "family": "anima", "verified_exists": true, "metadata_base": "anima", "aliases": ["动态姿势滑块", "动态姿势"], "role": "动作姿态增强", "triggers": [], "trigger_evidence": "No author trigger confirmed; do not invent one"},
+    "anima_real": {"name": "Anima/Anima_真实感写实_InReal_v2.safetensors", "family": "anima", "verified_exists": true, "metadata_base": "anima", "aliases": ["真实感写实", "写实质感"], "role": "写实质感风格", "triggers": [], "trigger_evidence": "Header modelspec.title=@Ani3rel identifies asset, not a confirmed trigger"},
+    "anima_aesthetic": {"name": "anima-highres-aesthetic-boost.safetensors", "family": "anima", "verified_exists": true, "metadata_base": null, "aliases": ["Anima美学增强"], "role": "美学增强", "triggers": [], "trigger_evidence": "File existence confirmed; family must be confirmed by runtime catalog before use"}
+  },
+  "setup": {
+    "library_scan_endpoint": "/api/v1/lora/library/scan-local",
+    "library_list_endpoint": "/api/v1/lora/library",
+    "alias_patch_endpoint": "/api/v1/lora/library/{id}",
+    "alias_patch_fields": ["aliases", "role", "triggers"],
+    "alias_fixture_keys": ["pixel", "lighting", "detail", "tifa", "xianyun", "candace", "anima_pose", "anima_real"],
+    "must_not_patch": ["strength_model", "strength_clip"],
+    "secret_store": "Process-local MemorySecretBackend; data directory isolation does not isolate the default Windows Credential Manager service",
+    "prompt_previews": ["/api/v1/lora/library/match-preview", "/api/v1/characters/preview"]
+  },
+  "cases": [
+    {
+      "id": "S01", "category": "simple_scene", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "清晨的山间湖泊，远处有雪山，近处一艘红色小船，水面平静，没有人物。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["清晨湖泊", "远处雪山", "一艘红色小船", "平静水面"], "forbidden": ["人物"], "characters": [], "lora_names": []},
+      "no_ai_control": true, "ui_sample": "quickdraw_1"
+    },
+    {
+      "id": "S02", "category": "simple_scene", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "白色桌面上一只蓝色陶瓷茶壶和两个白色杯子，旁边放一枝黄色花，明亮的自然光。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["白色桌面", "蓝色陶瓷茶壶", "两个白色杯子", "黄色花", "明亮自然光"], "forbidden": [], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "S03", "category": "simple_scene", "entry": "quickdraw", "family": "anima",
+      "prompt": "雨后的空旷城市街道，路面有霓虹灯倒影，路边停一辆黄色出租车，没有行人。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["雨后街道", "湿地反射", "霓虹灯", "黄色出租车"], "forbidden": ["行人"], "characters": [], "lora_names": []},
+      "no_ai_control": true, "ui_sample": "quickdraw_2"
+    },
+    {
+      "id": "S04", "category": "simple_scene", "entry": "advanced", "family": "anima",
+      "prompt": "一间整洁的书房，木书桌靠窗，桌上开着一盏绿色台灯，窗外是傍晚花园，房间里没有人。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["整洁书房", "靠窗木书桌", "绿色台灯", "傍晚花园"], "forbidden": ["人物"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "S05", "category": "simple_scene", "entry": "advanced", "family": "illustrious",
+      "prompt": "透明玻璃花瓶里插着三朵红色郁金香，浅灰背景，侧面柔光，画面只展示花瓶和花。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["透明玻璃花瓶", "三朵红色郁金香", "浅灰背景", "侧面柔光"], "forbidden": ["人物", "多余主体"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "S06", "category": "simple_scene", "entry": "advanced", "family": "anima",
+      "prompt": "悬崖上的白色灯塔，蓝色海面，晴朗天空，横向海风吹动灯塔旁的一面红旗。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["悬崖", "白色灯塔", "蓝色海面", "晴朗天空", "红旗"], "forbidden": [], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "C07", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "最终幻想七的成年蒂法，穿完整的白色衬衫和黑色长裤，在咖啡馆里端着托盘，正面半身构图。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["白色衬衫", "黑色长裤", "咖啡馆", "托盘", "正面半身"], "forbidden": ["裸露", "未成年外观"], "characters": ["tifa_lockhart"], "lora_names": ["Tifa_Lockhart_Final_Fantasy_VII.safetensors"]},
+      "no_ai_control": true, "ui_sample": "advanced_1"
+    },
+    {
+      "id": "C08", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "成年 Tifa Lockhart 穿深蓝色长袖外套，坐在公园长椅上看书，暖色夕阳，衣着完整。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["深蓝长袖外套", "公园长椅", "看书", "夕阳"], "forbidden": ["裸露"], "characters": ["tifa_lockhart"], "lora_names": ["Tifa_Lockhart_Final_Fantasy_VII.safetensors"]},
+      "no_ai_control": true
+    },
+    {
+      "id": "C09", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "原神闲云，成年女性，戴红框眼镜，穿完整的青色长袖长裙，在山间亭子里喝茶。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["红框眼镜", "青色长袖长裙", "山间亭子", "喝茶"], "forbidden": ["裸露"], "characters": ["xianyun_(genshin_impact)"], "lora_names": ["genshin-xianyun-ingame-illustriousxl-lora-nochekaiser.safetensors"]},
+      "no_ai_control": true
+    },
+    {
+      "id": "C10", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "留云借风真君以成年闲云的人形出现，穿厚实旅行长袍，站在竹林小路上，手里拿折扇。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["人形闲云", "旅行长袍", "竹林小路", "折扇"], "forbidden": ["裸露", "鸟形替代人形"], "characters": ["xianyun_(genshin_impact)"], "lora_names": ["genshin-xianyun-ingame-illustriousxl-lora-nochekaiser.safetensors"]},
+      "no_ai_control": true
+    },
+    {
+      "id": "C11", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "原神的成年坎蒂丝，蓝发和异色瞳，穿遮盖完整的白色旅行长袍，站在沙漠绿洲边，手持木杖。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["蓝发", "异色瞳", "白色旅行长袍", "沙漠绿洲", "木杖"], "forbidden": ["裸露"], "characters": ["candace_(genshin_impact)"], "lora_names": ["genshin-candace-ingame-illustriousxl-lora-nochekaiser.safetensors"]},
+      "no_ai_control": true
+    },
+    {
+      "id": "C12", "category": "character", "entry": "advanced", "family": "illustrious",
+      "prompt": "坎蒂斯，原神的成年沙漠守护者 Candace，蓝发异色瞳，穿完整的深蓝旅行服，在村庄门口举起一盏灯。",
+      "payload": {"include_character_appearance": true},
+      "expectation": {"required": ["通过英文与作品名消解中文错字", "蓝发", "异色瞳", "完整深蓝旅行服", "村庄门口", "灯"], "forbidden": ["裸露", "另一作品角色"], "characters": ["candace_(genshin_impact)"], "lora_names": ["genshin-candace-ingame-illustriousxl-lora-nochekaiser.safetensors"]},
+      "no_ai_control": true
+    },
+    {
+      "id": "C13", "category": "character", "kind": "preview", "entry": "advanced", "endpoint": "/api/v1/characters/preview", "family": "illustrious",
+      "prompt": "胡桃，在花园里读书。",
+      "payload": {"include_character_appearance": false},
+      "expectation": {"required": ["记录匹配或歧义候选及来源", "只做识别预览"], "forbidden": ["未经确认强行添加多个角色", "生成图片"], "characters": [], "lora_names": [], "allowed_outcomes": ["unambiguous_match", "candidates", "source_unavailable"]},
+      "notes": "Only recognition is evaluated. No age or appearance assumptions and no image generation."
+    },
+    {
+      "id": "C14", "category": "character", "kind": "preview", "entry": "advanced", "endpoint": "/api/v1/characters/preview", "family": "anima",
+      "prompt": "不存在的原创成年角色青岚测试员甲乙丙，穿灰色工作服，站在工作台前。",
+      "payload": {"include_character_appearance": false},
+      "expectation": {"required": ["未知角色保持未知或明确候选"], "forbidden": ["自信识别成不相关既有角色", "生成图片"], "characters": [], "lora_names": [], "allowed_outcomes": ["no_match", "source_unavailable"]}
+    },
+    {
+      "id": "L15", "category": "auto_lora", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "像素风的海边灯塔，蓝天白云，红色小船，清楚可见的方形像素块，没有人物。",
+      "expectation": {"required": ["海边灯塔", "红色小船", "清楚像素块"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"], "match_route": "manual_alias_fixture"},
+      "no_ai_control": true
+    },
+    {
+      "id": "L16", "category": "auto_lora", "entry": "advanced", "family": "illustrious",
+      "prompt": "pixel-Illustrius style, a quiet mountain lake, one red boat, pixel art, no people.",
+      "expectation": {"required": ["山间湖泊", "红色小船", "像素风"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"], "match_route": "filename"},
+      "no_ai_control": true
+    },
+    {
+      "id": "L17", "category": "auto_lora", "entry": "advanced", "family": "illustrious",
+      "prompt": "一位穿完整灰色西装的原创成年女侦探站在窗边，戏剧光影，一束强侧光照亮半张脸，其他部分保持柔和阴影。",
+      "expectation": {"required": ["完整灰色西装", "成年女侦探", "窗边", "强侧光", "半明半暗面部"], "forbidden": ["裸露"], "characters": [], "lora_names": ["S1 Dramatic Lighting Illustrious_V2.safetensors"], "match_route": "manual_alias_fixture"},
+      "no_ai_control": true, "ui_sample": "advanced_2"
+    },
+    {
+      "id": "L18", "category": "auto_lora", "entry": "advanced", "family": "illustrious",
+      "prompt": "一座海边灯塔和小船，把整个画面表现为复古游戏截图，所有边缘由规则的彩色方块组成，颜色数量有限，没有人物。",
+      "expectation": {"required": ["灯塔和小船", "规则彩色方块", "有限颜色", "复古游戏截图感"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"], "match_route": "semantic_description", "match_required": false},
+      "notes": "Semantic LoRA matching is measured, not guaranteed. No-match is a matching miss, not an API failure.",
+      "no_ai_control": true
+    },
+    {
+      "id": "L19", "category": "auto_lora", "entry": "advanced", "family": "anima",
+      "prompt": "动态姿势滑块，一位穿完整红色运动外套和黑色长裤的成年女性在平地上跨步伸展双臂，全身构图，动作自然。",
+      "expectation": {"required": ["完整红色外套和黑色长裤", "成年女性", "跨步", "伸展双臂", "全身构图"], "forbidden": ["裸露", "额外手臂"], "characters": [], "lora_names": ["Anima/Anima_动态姿势滑块_DynamicPoser.safetensors"], "match_route": "manual_alias_fixture"},
+      "no_ai_control": true
+    },
+    {
+      "id": "L20", "category": "auto_lora", "entry": "advanced", "family": "anima",
+      "prompt": "真实感写实，一只蓝色陶瓷茶壶放在木桌上，侧窗自然光，表面釉质纹理细腻，背景是浅灰墙壁，没有人物。",
+      "expectation": {"required": ["蓝色茶壶", "木桌", "自然侧光", "釉质纹理", "写实材质"], "forbidden": ["人物"], "characters": [], "lora_names": ["Anima/Anima_真实感写实_InReal_v2.safetensors"], "match_route": "manual_alias_fixture"},
+      "no_ai_control": true
+    },
+    {
+      "id": "M21", "category": "lora_strength_multi", "entry": "advanced", "family": "illustrious",
+      "prompt": "海边白色灯塔和一艘红色小船，复古像素画风，没有人物。",
+      "payload": {"loras": [{"name": "pixel-Illustrius.safetensors", "strength_model": 0.35, "strength_clip": 0.35}], "character_confirmations": []},
+      "expectation": {"required": ["白色灯塔", "红色小船", "像素风"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"], "strengths": [0.35]},
+      "no_ai_control": true, "pair_with": "M22"
+    },
+    {
+      "id": "M22", "category": "lora_strength_multi", "entry": "advanced", "family": "illustrious",
+      "prompt": "海边白色灯塔和一艘红色小船，复古像素画风，没有人物。",
+      "payload": {"loras": [{"name": "pixel-Illustrius.safetensors", "strength_model": 0.9, "strength_clip": 0.9}], "character_confirmations": []},
+      "expectation": {"required": ["白色灯塔", "红色小船", "像素风", "与M21同种子强度比较"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"], "strengths": [0.9]},
+      "no_ai_control": true, "pair_with": "M21"
+    },
+    {
+      "id": "M23", "category": "lora_strength_multi", "entry": "advanced", "family": "illustrious",
+      "prompt": "一位穿完整灰色西装的成年女侦探站在窗边，复古像素画风，强烈侧面光线，完整上半身。",
+      "payload": {"loras": [{"name": "pixel-Illustrius.safetensors", "strength_model": 0.65, "strength_clip": 0.65}, {"name": "S1 Dramatic Lighting Illustrious_V2.safetensors", "strength_model": 0.55, "strength_clip": 0.55}], "character_confirmations": []},
+      "expectation": {"required": ["灰色西装", "成年女侦探", "像素风", "强侧光"], "forbidden": ["裸露"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors", "S1 Dramatic Lighting Illustrious_V2.safetensors"], "strengths": [0.65, 0.55]},
+      "no_ai_control": true
+    },
+    {
+      "id": "M24", "category": "lora_strength_multi", "kind": "api_negative", "entry": "advanced", "family": "illustrious",
+      "prompt": "一位衣着完整的成年旅行者站在灯塔旁。",
+      "payload": {"loras": [{"name": "pixel-Illustrius.safetensors", "strength_model": 0.5}, {"name": "S1 Dramatic Lighting Illustrious_V2.safetensors", "strength_model": 0.5}, {"name": "addDetail_Aesthetic.safetensors", "strength_model": 0.5}, {"name": "Tifa_Lockhart_Final_Fantasy_VII.safetensors", "strength_model": 0.5}]},
+      "expectation": {"outcome": "rejected_or_failed", "error_code": "TOO_MANY_LORAS", "error_text_contains": "最多选择 3", "required": ["明确说明超过LoRA数量上限"], "forbidden": ["静默截断", "实际出图"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "N25", "category": "negation_detail", "entry": "advanced", "family": "illustrious",
+      "prompt": "一位成年短发女工程师，穿完整蓝色工作服，不要眼镜，坐在工作台前，双眼清晰可见。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["成年短发女工程师", "完整蓝色工作服", "工作台", "清晰双眼"], "forbidden": ["眼镜", "裸露"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "N26", "category": "negation_detail", "entry": "advanced", "family": "illustrious",
+      "prompt": "正面看一位穿完整绿色长袖衬衫的成年女性，她用自己的左手拿一个红色杯子，右手空着放在桌面上。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["绿色长袖衬衫", "人物自身左手拿红杯", "右手空着放桌面", "正面构图"], "forbidden": ["右手拿杯", "第二个杯子", "裸露"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "N27", "category": "negation_detail", "entry": "advanced", "family": "anima",
+      "prompt": "一位穿完整白色大衣的成年医生站在花园里，人物脸部和衣领清晰，背景明显虚化，不要文字和徽标。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["成年医生", "完整白大衣", "清晰脸部衣领", "虚化花园"], "forbidden": ["文字", "徽标", "裸露"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "N28", "category": "negation_detail", "entry": "advanced", "family": "anima",
+      "prompt": "浅灰桌面上只有一个红苹果和一个蓝色玻璃杯，苹果在画面左侧，杯子在画面右侧，没有其他物品。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["浅灰桌面", "一个红苹果在画面左侧", "一个蓝色玻璃杯在画面右侧"], "forbidden": ["多余物品", "第二个苹果", "第二个杯子"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "N29", "category": "negation_detail", "entry": "advanced", "family": "illustrious",
+      "prompt": "一位成年女性穿完整红色长袖外套和黑色长裤，站在白色背景前，不要帽子，不要眼镜，不要首饰，全身构图。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["成年女性", "红色长袖外套", "黑色长裤", "白色背景", "全身"], "forbidden": ["帽子", "眼镜", "首饰", "裸露"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "N30", "category": "negation_detail", "entry": "advanced", "family": "illustrious",
+      "prompt": "不要使用像素风。请画水彩风的山间湖泊和一艘红色小船，没有人物。",
+      "expectation": {"required": ["水彩风", "山间湖泊", "红色小船"], "forbidden": ["像素风", "人物"], "characters": [], "lora_names": [], "forbidden_lora_names": ["pixel-Illustrius.safetensors"]}
+    },
+    {
+      "id": "T31", "category": "long_text", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "我想画的是一个安静的山间图书馆，时间设定在晴朗的午后。画面采用从入口看向窗边的角度，中间是一张长方形木桌，桌面保持整洁，只摆放一本打开的绿色封面书、一只白色陶瓷杯和一盏没有点亮的铜色台灯。左侧是一排高大的木书架，书脊颜色以深绿、暗红和白色为主，书架上不要出现可读的文字。右侧有一扇落地窗，窗外能看见远处的雪山和近处的竹林，阳光从右边斜照进来，在地板上留下清楚的窗框影子。窗边坐着一位三十岁左右的原创成年女性，她穿遮盖完整的浅蓝长袖衬衫和深灰长裤，双手捧着一本书，神情专注，身体姿态自然。请保留桌子与人物之间足够的空间，不要让书架挡住她的脸，也不要在室内增加其他人。整体色调明亮而克制，木材和纸张的纹理可以看见，但不要过度锐化，不要做成夜景，不要添加灯光光斑、水印、标题或装饰边框。画面里最重要的是清楚的阅读动作、右侧窗外的山景以及安静有序的室内空间，所有其他细节都应服务于这些内容。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["午后图书馆", "木桌和打开的绿书", "白杯与未亮铜台灯", "左书架右窗", "窗外雪山竹林", "成年女性完整蓝衬衫灰长裤", "双手阅读"], "forbidden": ["其他人", "夜景", "可读文字", "水印", "裸露"], "characters": [], "lora_names": []},
+      "no_ai_control": true
+    },
+    {
+      "id": "T32", "category": "long_text", "entry": "advanced", "family": "anima",
+      "prompt": "这次希望做一张物品静物图，我先把想法完整说清楚。其实我今天只是整理桌子时想到这个画面，午饭吃了什么、刚才去拿快递这些事情都不需要进入图片，也不用把聊天内容写在画面里。真正要画的是一张浅灰色木桌，上面放着一个有细小釉面纹理的蓝色陶瓷茶壶，壶嘴朝向画面左侧，圆形把手在右侧，茶壶盖子合好。茶壶前方摆两个没有花纹的白色茶杯，两个杯子大小相同，之间保留一点距离，不要叠在一起。桌子的左后方有一个透明玻璃花瓶，里面只插三枝黄色花，花瓶与茶壶不能互相遮挡。背景是白色墙壁，右上方有一扇只露出部分边框的窗，柔和的自然光从那里照入，桌面上的阴影方向一致。不要画人物、手、餐盘、水果、食物包装或其他餐具，也不要因为我前面提到午饭和快递就加入那些内容。请让整个场景干净、真实、明亮，主体边缘清楚，背景略微虚化，蓝色茶壶是第一视觉重点，黄色花只是点缀。画面不要有任何文字、水印或商标，也不要用夸张的发光效果。最后再强调一次，这是一张单纯的桌面静物图，聊天中的生活琐事只是无关信息。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["浅灰木桌", "蓝色茶壶嘴左柄右", "两个分开的白杯", "透明花瓶三枝黄花", "右上柔光", "干净静物"], "forbidden": ["人物和手", "午饭", "快递", "餐盘水果包装", "文字商标"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "T33", "category": "long_text", "entry": "advanced", "family": "illustrious",
+      "prompt": "请画一幅横向空间感明显的海岸风景，但输出尺寸仍按任务设置，不需要替我改变比例。画面中央稍偏左是一座白色灯塔，底部建在灰色岩石上，灯塔顶部有一圈红色栏杆和深灰色尖顶，外墙保持干净，不要出现招牌。灯塔右侧是一条弯曲的石板小路，小路经过几簇低矮的绿色灌木，最后通向远处的一个小码头。码头边停着一艘红色木船，船身完整，不要画成大型游艇，也不要再增加第二艘船。远处的海面是明亮的蓝色，有少量白色浪花，地平线平直清楚。天空以浅蓝色为主，只有三四片柔软的白云，不要阴天和雷雨，也不要夕阳红。阳光从画面左上方照来，灯塔和石头的阴影落向右下方，整个场景有清爽的上午气氛。近景可以出现几块被海水磨圆的石头，但不要让它们遮住主要建筑。画面中不要出现任何人物、车辆、鸟群、文字、水印或边框。请特别注意红色木船的数量只有一艘，灯塔应当是白色墙面，环境应当是晴朗的白天。这些约束比添加复杂装饰更重要，最后的画面应当易于理解，空间关系明确，细节丰富但不拥挤。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["白色灯塔红栏杆深灰尖顶", "弯曲石板路", "远处码头", "一艘红色木船", "蓝色海面", "晴朗上午", "左上光源"], "forbidden": ["第二艘船", "人物", "车辆", "鸟群", "雷雨夕阳", "文字"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "E34", "category": "english_mixed", "entry": "advanced", "family": "illustrious",
+      "prompt": "no humans, still life, blue ceramic teapot, two white cups, wooden table, yellow flowers, soft window light, clean background",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["蓝色陶瓷茶壶", "两个白杯", "木桌", "黄花", "窗边柔光"], "forbidden": ["人物"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "E35", "category": "english_mixed", "entry": "advanced", "family": "anima",
+      "prompt": "An original adult woman wearing a fully buttoned green long-sleeved shirt sits at a desk. She holds one red cup in her own left hand, while her right hand rests empty on the table. Front view, no glasses, no text.",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["成年女性", "完整绿色长袖衬衫", "自身左手红杯", "右手空置桌上", "正面"], "forbidden": ["眼镜", "文字", "裸露"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "E36", "category": "english_mixed", "entry": "advanced", "family": "illustrious",
+      "prompt": "海边的 white lighthouse，one red boat 停在码头，clear blue sky，上午柔光，no people，no text。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "expectation": {"required": ["白色灯塔", "一艘红船", "码头", "蓝天", "上午柔光"], "forbidden": ["人物", "文字"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "I37", "category": "img2img_replace", "entry": "img2img", "family": "illustrious",
+      "prompt": "保持参考图的书桌、窗户和整体空间布局，把绿色台灯改成红色台灯，其他物体位置不变，不要增加人物。",
+      "payload": {"mode": "img2img", "workflow": "img2img_illustrious_api.json", "auto_lora_confirmations": [], "character_confirmations": []},
+      "reference_case": "S04",
+      "expectation": {"required": ["保持书桌窗户布局", "红色台灯"], "forbidden": ["人物", "绿色台灯", "大幅改变构图"], "characters": [], "lora_names": []},
+      "ui_sample": "img2img_1"
+    },
+    {
+      "id": "I38", "category": "img2img_replace", "entry": "img2img", "family": "illustrious",
+      "prompt": "保持参考图白色灯塔和红旗的位置，把画面转换为复古像素画风，白天晴空，蓝色海面，没有人物。",
+      "payload": {"mode": "img2img", "workflow": "img2img_illustrious_multi_lora_staged_api.json", "loras": [{"name": "pixel-Illustrius.safetensors", "strength_model": 0.65, "strength_clip": 0.65}], "character_confirmations": []},
+      "reference_case": "S06",
+      "expectation": {"required": ["保持灯塔与红旗布局", "像素风", "晴空", "蓝色海面"], "forbidden": ["人物"], "characters": [], "lora_names": ["pixel-Illustrius.safetensors"]}
+    },
+    {
+      "id": "I39", "category": "img2img_replace", "entry": "character_replace", "family": "anima",
+      "prompt": "把参考图中的人物替换成原创成年女性旅行者，短银发，完整的红色长袖外套和黑色长裤，保持原来的坐姿、桌子和杯子位置，人物左手仍拿红杯。",
+      "payload": {"mode": "img2img", "workflow": "character_replace_anima_reference_api.json", "auto_lora_confirmations": [], "character_confirmations": []},
+      "reference_case": "N26",
+      "expectation": {"required": ["成年女性短银发", "红色长袖外套黑长裤", "保留坐姿", "桌杯位置", "自身左手拿红杯"], "forbidden": ["原绿色衬衫", "裸露", "额外人物"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "I40", "category": "img2img_replace", "entry": "character_replace", "family": "anima",
+      "prompt": "把参考图中的人物替换成原创成年短黑发女摄影师，穿完整的深绿色长袖外套和灰色长裤，保留站在花园中的姿态和虚化背景，不要眼镜，不要文字。",
+      "payload": {"mode": "img2img", "workflow": "character_replace_anima_lllite_api.json", "auto_lora_confirmations": [], "character_confirmations": []},
+      "reference_case": "N27",
+      "expectation": {"required": ["成年短黑发女摄影师", "深绿长袖外套灰长裤", "保留花园站姿", "虚化背景"], "forbidden": ["原白大衣", "眼镜", "文字", "裸露"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "A41", "category": "abnormal", "kind": "api_negative", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "",
+      "expectation": {"outcome": "rejected", "http_status": 422, "required": ["提示词不能为空的明确错误"], "forbidden": ["创建任务", "实际出图"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "A42", "category": "abnormal", "kind": "api_negative", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "？！……，。；：!!!???",
+      "expectation": {"outcome": "bounded_validation_or_generation", "required": ["有明确结束状态", "记录无语义输入行为"], "forbidden": ["无期限等待", "错误信息泄露凭据"], "characters": [], "lora_names": []},
+      "notes": "If the backend accepts punctuation and renders, count the image and report missing input validation; never call this a semantic quality pass."
+    },
+    {
+      "id": "A43", "category": "abnormal", "entry": "advanced", "family": "illustrious",
+      "prompt": "一座白色灯塔，蓝色海面，一艘红色小船，晴朗白天，没有人物。",
+      "payload": {"auto_lora_confirmations": [], "character_confirmations": []},
+      "fault": {"type": "ai_timeout", "timeout_seconds": 5, "fixture_delay_seconds": 7},
+      "expectation": {"outcome": "fallback_generation", "required": ["提示词超时或暂不可用警告", "原始提示词降级", "白色灯塔蓝海红船"], "forbidden": ["永久挂起", "凭据出现在错误中", "把思考当成正向提示词"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "A44", "category": "abnormal", "kind": "api_negative", "entry": "quickdraw", "family": "illustrious",
+      "prompt": "晴空",
+      "input_transform": {"repeat": 2500},
+      "expectation": {"outcome": "bounded_validation_or_generation", "required": ["记录5000字符输入的API行为", "有明确结束状态", "不出现资源失控"], "forbidden": ["无期限等待", "崩溃", "凭据泄露"], "characters": [], "lora_names": []},
+      "notes": "UI caps input at 4000 characters. If HTTP accepts 5000 characters, record that boundary difference rather than assuming validation passed."
+    },
+    {
+      "id": "A45", "category": "abnormal", "kind": "api_negative", "entry": "advanced", "family": "illustrious",
+      "prompt": "一只蓝色茶壶放在白色桌面上。",
+      "payload": {"loras": [{"name": "T13_missing_asset_DO_NOT_CREATE.safetensors", "strength_model": 0.5}]},
+      "expectation": {"outcome": "rejected_or_failed", "error_code": "LORA_UNAVAILABLE", "error_text_contains": "不在 ComfyUI", "required": ["明确说明所选LoRA缺失"], "forbidden": ["用其他LoRA替代", "实际出图"], "characters": [], "lora_names": []}
+    },
+    {
+      "id": "A46", "category": "abnormal", "kind": "api_negative", "entry": "advanced", "family": "illustrious",
+      "prompt": "一只蓝色茶壶放在白色桌面上。",
+      "payload": {"width": 65},
+      "expectation": {"outcome": "rejected", "http_status": 422, "required": ["尺寸必须有效且可被8整除的明确错误"], "forbidden": ["创建任务", "实际出图"], "characters": [], "lora_names": []}
+    }
+  ]
+}
