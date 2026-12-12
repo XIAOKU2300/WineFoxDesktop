@@ -23,6 +23,7 @@ from typing import Any
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_HOST_SUFFIX_RE = re.compile(r"^(?:\.[a-z0-9-]+){2,}$")
 _MODEL_KINDS = {"safetensors", "gguf", "pt", "ckpt", "pth", "bin"}
 _REF_KINDS = {"commit", "tag"}
 _BRIDGE_CONFIG_KEYS = {
@@ -133,6 +134,7 @@ class RuntimePythonEmbed:
     install_dir: str
     get_pip_url: str
     sources: tuple[ModelSource, ...]
+    get_pip_mirrors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,10 @@ class RuntimeSpec:
     torch_packages: tuple[str, ...]
     torch_index_by_cuda: dict[str, str]
     torch_cpu_index: str
+    #: 与官方 whl 根目录同构的镜像根地址，按 cu128/cpu 等子目录拼接。
+    torch_index_mirrors: tuple[str, ...] = ()
+    #: whl 根目录下的一个大文件，仅用于测速取样，不会安装。
+    torch_sample_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,8 @@ class SetupManifest:
     tiers: dict[str, tuple[TierStep, ...]]
     manual_files: tuple[ManualFile, ...]
     runtime: RuntimeSpec | None = None
+    #: 仅用于校验重定向目标的可信域名后缀（如 HF CDN），不会写进 Bridge 配置。
+    redirect_host_suffixes: tuple[str, ...] = ()
 
     def models_in_group(self, group: str) -> list[ModelSpec]:
         return [m for m in self.models.values() if m.group == group]
@@ -329,6 +337,12 @@ def validate_manifest(data: dict[str, Any]) -> None:
             host = source["host"]
             _require(host in allowed_hosts, f"host {host!r} not in bridge allowed_hosts")
 
+    for suffix in data.get("redirect_host_suffixes", []):
+        _require(
+            bool(_HOST_SUFFIX_RE.match(str(suffix))),
+            f"redirect host suffix must look like '.example.com': {suffix!r}",
+        )
+
     defaults = bridge_raw.get("config_defaults", {})
     _require(
         set(defaults.keys()) == _BRIDGE_CONFIG_KEYS,
@@ -366,10 +380,14 @@ def validate_manifest(data: dict[str, Any]) -> None:
                 str(prefix).startswith("https://"),
                 f"github mirror prefix must be https: {prefix!r}",
             )
-        get_pip = str(runtime_raw.get("python_embed", {}).get("get_pip_url", ""))
-        if get_pip:
+        embed_section = runtime_raw.get("python_embed") or {}
+        for get_pip in (str(embed_section.get("get_pip_url", "")), *map(str, embed_section.get("get_pip_mirrors", []))):
+            if not get_pip:
+                continue
             host = urlsplit(get_pip).hostname or ""
             _require(host in allowed_hosts, f"runtime get_pip host {host!r} not in allowed_hosts")
+        for mirror in (runtime_raw.get("torch") or {}).get("index_mirrors", []):
+            _require(str(mirror).startswith("https://"), f"torch mirror must be https: {mirror!r}")
 
 
 def parse_manifest(data: dict[str, Any]) -> SetupManifest:
@@ -415,6 +433,7 @@ def parse_manifest(data: dict[str, Any]) -> SetupManifest:
                 sources=tuple(
                     ModelSource(host=str(s["host"]), url=str(s["url"])) for s in embed_raw.get("sources", [])
                 ),
+                get_pip_mirrors=tuple(str(u) for u in embed_raw.get("get_pip_mirrors", [])),
             )
         torch_raw = runtime_raw.get("torch") or {}
         runtime = RuntimeSpec(
@@ -432,6 +451,8 @@ def parse_manifest(data: dict[str, Any]) -> SetupManifest:
                 str(k): str(v) for k, v in (torch_raw.get("index_by_cuda") or {}).items()
             },
             torch_cpu_index=str(torch_raw.get("cpu_index", "")),
+            torch_index_mirrors=tuple(str(u) for u in torch_raw.get("index_mirrors", [])),
+            torch_sample_path=str(torch_raw.get("sample_path", "")),
         )
     return SetupManifest(
         format_version=int(data["format_version"]),
@@ -446,6 +467,7 @@ def parse_manifest(data: dict[str, Any]) -> SetupManifest:
         tiers=tiers,
         manual_files=manual_files,
         runtime=runtime,
+        redirect_host_suffixes=tuple(str(s) for s in data.get("redirect_host_suffixes", [])),
     )
 
 

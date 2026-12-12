@@ -221,12 +221,13 @@ class DownloaderUpgradeTests(unittest.IsolatedAsyncioTestCase):
                 manager.set_preferred_host("127.0.0.1")
                 self.assertTrue(Path(tmp, "setup_prefs.json").is_file())
                 model = manifest.models["core.big"]
-                ordered = manager._executor._ordered_sources(model)
-                self.assertEqual(ordered[0].host, "127.0.0.1")
+                self.assertEqual(manager._executor._candidates(model.sources)[0].host, "127.0.0.1")
 
-                # 空串恢复自动
+                # 空串恢复自动：按测速结果排序，连不上的 slow-mirror 排到最后
                 manager.set_preferred_host("")
-                self.assertEqual(manager._executor._ordered_sources(model)[0].host, "slow-mirror")
+                self.assertEqual(
+                    [item.host for item in manager._executor._candidates(model.sources)], ["127.0.0.1", "slow-mirror"],
+                )
 
                 # 非法主机被拒绝
                 with self.assertRaises(Exception):

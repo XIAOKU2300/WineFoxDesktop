@@ -100,6 +100,8 @@ test("T3 wizard quick draw finishes onboarding before changing the route", async
   const env = await workspace({});
   const { Wizard } = await env.view("wizard");
   const wizard = new Wizard();
+  wizard.probeResult = { result: "ok" };
+  wizard.completed = true;
   const finished = deferred();
   wizard.finish = () => finished.promise;
   const button = wizard.page_finish().find((node) => node.attrs?.id === "w-quickdraw");

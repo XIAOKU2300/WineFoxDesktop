@@ -676,6 +676,11 @@
 .migration-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); align-items: end; gap: var(--sp-4); }
 .migration-file { min-width: 0; }
 
+.wizard-install {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4); border: 1px dashed var(--border-strong); border-radius: 4px; text-align: left;
+}
+
 /* 检测步骤列表 */
 .probe-steps { display: flex; flex-direction: column; gap: var(--sp-2); }
 .probe-step {

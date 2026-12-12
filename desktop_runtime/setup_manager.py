@@ -24,6 +24,7 @@ import aiohttp
 from .setup_errors import SetupError, SetupErrorCode
 from .setup_executor import JOB_CANCELLED, JOB_FAILED, SetupExecutor, SetupJob
 from .setup_manifest import SetupManifest, load_setup_manifest
+from .setup_network import NetworkRouter
 from .setup_paths import test_root, validate_bootstrap_root, validate_comfyui_root
 
 logger = logging.getLogger("winefox.runtime.setup")
@@ -34,6 +35,10 @@ _SCAN_TTL = 5.0
 _TERMINAL_STATUSES = ("success", "failed", "cancelled", "rolled_back", "rolling_back")
 _NODE_ZIP_ESTIMATE = 5 * 1024 * 1024
 #: 镜像测速参数：取样 512 KB、8 秒超时，兼顾准确性与等待时间。
+#: 同时测太多条线路会互相抢带宽，让结果失真。
+_MIRROR_PROBE_CONCURRENCY = 10
+#: PyTorch 与依赖安装后约占的磁盘空间，计划里必须计入。
+_RUNTIME_DISK_ESTIMATE = {"comfyui": 100 * 1024 * 1024, "python_runtime": 100 * 1024 * 1024, "requirements": 8 * _GB}
 _MIRROR_SAMPLE_BYTES = 512 * 1024
 _MIRROR_PROBE_TIMEOUT = 8.0
 
@@ -51,6 +56,8 @@ class SetupManager:
         session: Any = None,
         url_rewriter: Any = None,
         scan_ttl: float = _SCAN_TTL,
+        proxy_setting: Any = None,
+        auto_select_sources: bool = False,
     ) -> None:
         self.manifest = manifest or load_setup_manifest()
         self.install_dir = install_dir
@@ -65,6 +72,9 @@ class SetupManager:
         self._selected_root: Path | None = None
         self._root_warning = ""
         self._root_lock = asyncio.Lock()
+        #: 安装开始前自动测速选源；测试与只读场景默认关闭，由组合根开启。
+        self._auto_select_sources = auto_select_sources
+        self.network = NetworkRouter(proxy_setting)
         self._executor = SetupExecutor(
             self.manifest,
             install_dir=install_dir,
@@ -72,6 +82,7 @@ class SetupManager:
             secret_store=secret_store,
             session=session,
             url_rewriter=url_rewriter,
+            network=self.network,
         )
         self._jobs: dict[str, SetupJob] = {}
         self._tasks: dict[str, asyncio.Task] = {}
@@ -122,93 +133,136 @@ class SetupManager:
 
     # ------------------------------------------------------------- mirror probe
 
-    async def probe_mirrors(self) -> dict[str, Any]:
-        """对清单里出现过的下载主机做实测速（取样下载 512KB）。"""
-        sample_urls: dict[str, str] = {}
-        for model in self.manifest.models.values():
-            for source in model.sources:
-                if source.host not in sample_urls:
-                    sample_urls[source.host] = source.url
+    def _sample_urls(self, kinds: set[str] | None = None) -> dict[str, str]:
+        """每个下载主机取一个样本地址；``kinds`` 限定为某些安装步骤用得到的主机。"""
+        samples: dict[str, str] = {}
+
+        def add(url: str) -> None:
+            host = urlsplit(url).hostname or ""
+            if host:
+                samples.setdefault(host, url)
+
+        def wanted(*names: str) -> bool:
+            return kinds is None or bool(kinds.intersection(names))
+
+        allowed = self.manifest.bridge.allowed_hosts
+        if wanted("models"):
+            for model in self.manifest.models.values():
+                for source in model.sources:
+                    if source.host in allowed:
+                        add(source.url)
         runtime = self.manifest.runtime
-        if runtime is not None:
+        if runtime is None:
+            return samples
+        if wanted("comfyui", "nodes"):
             for source in runtime.comfyui_sources:
-                sample_urls.setdefault(source.host, source.url)
-            if runtime.python_embed is not None:
-                for source in runtime.python_embed.sources:
-                    sample_urls.setdefault(source.host, source.url)
-                get_pip_url = runtime.python_embed.get_pip_url
-                if get_pip_url:
-                    sample_urls.setdefault(urlsplit(get_pip_url).hostname or "", get_pip_url)
+                add(source.url)
+        if wanted("nodes"):
+            node = next(iter(self.manifest.nodes.values()), None)
+            if node is not None:
+                add(node.archive_url)
+        if runtime.python_embed is not None and wanted("python_runtime"):
+            for source in runtime.python_embed.sources:
+                add(source.url)
+            for url in (runtime.python_embed.get_pip_url, *runtime.python_embed.get_pip_mirrors):
+                add(url)
+        if wanted("python_runtime", "requirements", "nodes", "pip"):
             for index_url in runtime.pip_index_urls:
-                sample_urls.setdefault(urlsplit(index_url).hostname or "", index_url.rstrip("/") + "/pip/")
-        sample_urls = {host: url for host, url in sample_urls.items() if host in self.manifest.bridge.allowed_hosts}
-        if not sample_urls:
-            return {"items": [], "preferred_host": self._preferred_host}
+                add(index_url.rstrip("/") + "/pip/")
+        if runtime.torch_sample_path and wanted("requirements"):
+            official = runtime.torch_cpu_index.rstrip("/").rsplit("/", 1)[0]
+            for base in (official, *runtime.torch_index_mirrors):
+                add(f"{base.rstrip('/')}/{runtime.torch_sample_path}")
+        return samples
 
-        async def probe(host: str, url: str) -> dict[str, Any]:
-            started = time.monotonic()
-            try:
-                return await _probe_once(host, url)
-            except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
-                return {"host": host, "ok": False, "error": "连接超时" if isinstance(exc, TimeoutError) else "无法连接"}
+    async def probe_mirrors(self, kinds: set[str] | None = None) -> dict[str, Any]:
+        """实测各下载主机的直连与代理线路，结果同时用于安装时的自动选源。"""
+        await self.network.refresh()
+        samples = self._sample_urls(kinds)
+        limit = asyncio.Semaphore(_MIRROR_PROBE_CONCURRENCY)
 
-        async def _probe_once(host: str, url: str) -> dict[str, Any]:
-            started = time.monotonic()
-            try:
-                timeout = aiohttp.ClientTimeout(total=_MIRROR_PROBE_TIMEOUT, connect=4)
-                # 注意不能 async with 共享会话：那会在块结束时关闭执行器会话。
-                session = self._executor._session_for()
-                if True:
-                    async with session.get(
-                        url,
-                        headers={"Range": f"bytes=0-{_MIRROR_SAMPLE_BYTES - 1}"},
-                        allow_redirects=True,
-                        ssl=True,
-                        timeout=timeout,
-                    ) as resp:
-                        if resp.status >= 400:
-                            return {"host": host, "ok": False, "error": f"HTTP {resp.status}"}
-                        first_byte = time.monotonic()
-                        received = 0
-                        async for chunk in resp.content.iter_chunked(64 * 1024):
-                            received += len(chunk)
-                            if received >= _MIRROR_SAMPLE_BYTES:
-                                break
-                        elapsed = time.monotonic() - started
-                        transfer = max(time.monotonic() - first_byte, 1e-3)
-                        return {
-                            "host": host,
-                            "ok": received > 0,
-                            "latency_ms": round((first_byte - started) * 1000, 1),
-                            "sample_bytes": received,
-                            "speed_bps": round(received / transfer, 1),
-                            "elapsed_ms": round(elapsed * 1000, 1),
-                        }
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                raise
+        async def probe(host: str, url: str, proxy: str) -> dict[str, Any]:
+            async with limit:
+                try:
+                    result = await self._probe_once(url, proxy)
+                except asyncio.TimeoutError:
+                    result = {"ok": False, "error": "连接超时"}
+                except (aiohttp.ClientError, OSError, ValueError):
+                    result = {"ok": False, "error": "无法连接"}
+            self.network.record(host, proxy, ok=result["ok"], speed_bps=result.get("speed_bps", 0.0))
+            return {"host": host, "route": "proxy" if proxy else "direct", **result}
 
-        items = await asyncio.gather(
-            *(probe(h, u) for h, u in sample_urls.items()), return_exceptions=True
-        )
-        normalized: list[dict[str, Any]] = []
-        for host, item in zip(sample_urls.keys(), items):
-            if isinstance(item, dict):
-                normalized.append(item)
-            else:
-                normalized.append({"host": host, "ok": False, "error": "探测失败"})
-        ranked = sorted(
-            [item for item in normalized if item.get("ok")],
-            key=lambda item: item.get("speed_bps") or 0,
-            reverse=True,
-        )
+        results = await asyncio.gather(*(
+            probe(host, url, proxy) for host, url in samples.items() for proxy in self.network.routes(host)
+        ))
+        items: list[dict[str, Any]] = []
+        for host in samples:
+            attempts = [result for result in results if result["host"] == host]
+            items.append(max(attempts, key=lambda item: (item["ok"], item.get("speed_bps") or 0)))
+        reachable = [item for item in items if item["ok"]]
+        fastest = max(reachable, key=lambda item: item["speed_bps"], default=None)
         return {
-            "items": normalized,
+            "items": items,
             "preferred_host": self._preferred_host,
-            "fastest_host": ranked[0]["host"] if ranked else "",
-            "recommended": bool(ranked and not self._preferred_host),
+            "fastest_host": fastest["host"] if fastest else "",
+            "recommended": bool(fastest and not self._preferred_host),
+            **self.network.describe(),
         }
+
+    async def _probe_once(self, url: str, proxy: str) -> dict[str, Any]:
+        started = time.monotonic()
+        # 注意不能 async with 共享会话：那会在块结束时关闭执行器会话。
+        async with self._executor._session_for().get(
+            url,
+            headers={"Range": f"bytes=0-{_MIRROR_SAMPLE_BYTES - 1}"},
+            allow_redirects=True,
+            ssl=True,
+            timeout=aiohttp.ClientTimeout(total=_MIRROR_PROBE_TIMEOUT, connect=4),
+            **({"proxy": proxy} if proxy else {}),
+        ) as resp:
+            if resp.status >= 400:
+                return {"ok": False, "error": f"HTTP {resp.status}"}
+            first_byte = time.monotonic()
+            received = 0
+            async for chunk in resp.content.iter_chunked(64 * 1024):
+                received += len(chunk)
+                if received >= _MIRROR_SAMPLE_BYTES:
+                    break
+            finished = time.monotonic()
+            return {
+                "ok": received > 0,
+                "latency_ms": round((first_byte - started) * 1000, 1),
+                "sample_bytes": received,
+                "speed_bps": round(received / max(finished - first_byte, 1e-3), 1),
+                "elapsed_ms": round((finished - started) * 1000, 1),
+            }
+
+    async def _select_sources(self, job: SetupJob) -> None:
+        """安装前自动检测网络并测速。失败不阻塞安装，退回默认来源顺序。"""
+        if not self._auto_select_sources:
+            return
+        kinds = {step.kind for step in job.steps}
+        job.runtime_progress("network", "正在检测网络，选择最快的下载来源")
+        try:
+            await self.network.refresh()
+            if not self.network.needs_probe(self._sample_urls(kinds)):
+                return
+            report = await self._executor._run_cancellable(job, self.probe_mirrors(kinds))
+        except SetupError:
+            return  # 用户取消：由 run_job 统一进入已取消状态
+        except Exception as exc:  # noqa: BLE001 - 测速只是优化，不能让安装失败
+            logger.warning("Source selection failed (%s)", type(exc).__name__)
+            return
+        reachable = [item for item in report["items"] if item["ok"]]
+        if report["items"] and not reachable:
+            job.runtime_progress("network", "所有下载来源都没有响应，请检查网络或代理设置；仍会继续尝试")
+        for item in sorted(reachable, key=lambda item: -item["speed_bps"]):
+            route = "代理" if item["route"] == "proxy" else "直连"
+            job.runtime_log.append(f"测速：{item['host']}（{route}）{item['speed_bps'] / 1024 / 1024:.1f} MB/s")
+
+    async def network_status(self) -> dict[str, str]:
+        await self.network.refresh()
+        return self.network.describe()
 
     def _executor_session(self):
         return self._executor._session_for()
@@ -339,6 +393,8 @@ class SetupManager:
                     total += int(max(getattr(spec, "min_gb", 0.0), 0.05) * _GB)
             elif step.kind == "nodes":
                 total += _NODE_ZIP_ESTIMATE * len(step.items)
+            else:
+                total += _RUNTIME_DISK_ESTIMATE.get(step.kind, 0)
         return total
 
     # ------------------------------------------------------------- jobs
@@ -433,6 +489,7 @@ class SetupManager:
 
     async def _run_job_safely(self, job: SetupJob) -> None:
         try:
+            await self._select_sources(job)
             await self._executor.run_job(job)
         except asyncio.CancelledError:
             job.status = JOB_CANCELLED
@@ -451,7 +508,7 @@ class SetupManager:
 
     def jobs(self) -> list[SetupJob]:
         # newest first; bounded to avoid unbounded growth of the response
-        return [self._jobs[k] for k in sorted(self._jobs, key=lambda k: self._jobs[k].id, reverse=True)][:50]
+        return list(reversed(self._jobs.values()))[:50]
 
     def job_events(self, job_id: str) -> list[dict[str, Any]] | None:
         job = self._jobs.get(job_id)

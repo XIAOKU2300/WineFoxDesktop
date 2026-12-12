@@ -36,6 +36,7 @@ import aiohttp
 
 from .setup_errors import SetupError, SetupErrorCode
 from .setup_manifest import ModelSource, ModelSpec, NodeSpec, SetupManifest
+from .setup_network import Candidate, NetworkRouter
 from .setup_paths import safe_comfyui_path
 from .setup_python import PythonProbe, resolve_python_executable
 from .setup_verify import sha256_of, verify_model_file, verify_node_dir
@@ -51,6 +52,24 @@ _MULTICONN_SLICES = 4
 _SPEED_WINDOW = 6.0
 _RUNTIME_IDLE_TIMEOUT = 120.0
 _PROCESS_OUTPUT_LIMIT = 64 * 1024
+#: 连接建立与读取的停滞上限。不设总时限：几 GB 的模型下载几十分钟是正常的。
+_CONNECT_TIMEOUT = 15.0
+_READ_IDLE_TIMEOUT = 45.0
+#: 还有其他来源可选时，持续低于该速度就换源；全部都慢则回到最快的那个。
+_SLOW_WINDOW = 20.0
+_SLOW_BPS = 150 * 1024
+#: 按当前速度很快就能下完时不换源：换源可能要从头开始，反而更久。
+_SLOW_KEEP_SECONDS = 180.0
+#: 断线前确有进展时，在同一来源上续传的最多次数。
+_RESUME_MIN_BYTES = 1024 * 1024
+_MAX_RESUMES = 20
+#: pip 解压大型 wheel 时会长时间没有输出，网络停滞由 pip 自己的 --timeout 处理。
+_PIP_IDLE_TIMEOUT = 900.0
+_PIP_PROGRESS = re.compile(r"Progress (\d+) of (\d+)")
+_PIP_NETWORK_ERROR = re.compile(
+    r"(?i)timed? ?out|connection|proxy|ssl|max retries|incompleteread|http error|temporary failure|getaddrinfo"
+    r"|no matching distribution|could not find a version|do not match the hash|停滞"
+)
 
 #: Job lifecycle states.
 JOB_PENDING = "pending"
@@ -120,6 +139,8 @@ class SetupJob:
     cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
     runtime_message: str = ""
     runtime_log: deque[str] = field(default_factory=lambda: deque(maxlen=100))
+    #: 当前下载项快照：事件流不可用时，轮询也能显示进度。
+    current_item: dict[str, Any] | None = None
     _progress_at: float = 0.0
     _event_cb: Any = None
     _subscribers: set = field(default_factory=set)
@@ -141,6 +162,7 @@ class SetupJob:
     def emit(self, type_: str, **payload: Any) -> None:
         event = {"type": type_, **payload, "at": time.time()}
         self.events.append(event)
+        self._track_current_item(type_, payload)
         if self._event_cb:
             try:
                 self._event_cb(event)
@@ -148,6 +170,17 @@ class SetupJob:
                 pass
         for q in list(self._subscribers):
             q.put_nowait(event)
+
+    def _track_current_item(self, type_: str, payload: dict[str, Any]) -> None:
+        if type_ == "item_started":
+            self.current_item = {"id": payload.get("id"), "kind": payload.get("kind"), "step": payload.get("step")}
+        elif type_ == "item_progress" and self.current_item and self.current_item.get("id") == payload.get("id"):
+            self.current_item.update(payload)
+        elif type_ in {
+            "item_finished", "step_finished", "step_failed", "pip_started",
+            "job_finished", "job_cancelled", "rollback_started",
+        }:
+            self.current_item = None
 
     def emit_throttled(self, type_: str, **payload: Any) -> None:
         now = time.monotonic()
@@ -173,6 +206,7 @@ class SetupJob:
             "error_message": self.error_message,
             "runtime_message": self.runtime_message,
             "runtime_log": list(self.runtime_log),
+            "current_item": dict(self.current_item) if self.current_item else None,
             "steps": [s.to_dict() for s in self.steps],
         }
 
@@ -246,15 +280,17 @@ class PythonRunner:
         self.label = label
         self.cancelled = cancelled
         self.on_output = on_output
+        #: pip 24.1+ 才支持 --progress-bar raw，由调用方探测后开启。
+        self.raw_progress = False
 
-    async def run(self, *args: str) -> tuple[int, str, str]:
+    async def run(self, *args: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
         if self.cancelled is not None and self.cancelled.is_set():
             raise SetupError(SetupErrorCode.CANCELLED, "已取消")
         process_options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.executable, "-u", *args, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, **process_options,
+                stderr=asyncio.subprocess.PIPE, env=env, **process_options,
             )
         except OSError:
             raise SetupError(SetupErrorCode.PIP_FAILED, f"{self.label}失败，无法启动 Python") from None
@@ -310,24 +346,79 @@ class PythonRunner:
             raise SetupError(SetupErrorCode.PYTHON_UNSUPPORTED, "无法解析 Python 版本")
         return int(parts[0]), int(parts[1])
 
+    async def supports_raw_progress(self) -> bool:
+        code, out, _ = await self.run("-m", "pip", "--version")
+        found = re.search(r"pip (\d+)\.(\d+)", out) if code == 0 else None
+        return bool(found) and (int(found.group(1)), int(found.group(2))) >= (24, 1)
+
     async def pip_install(
         self,
         packages: list[str],
         *,
         requirements: Path | None = None,
         index_url: str | None = None,
+        proxy: str | None = None,
     ) -> None:
-        args = ["-m", "pip", "install", "--disable-pip-version-check"]
+        """``proxy``：None 沿用当前环境，空串强制直连，其余为代理地址。"""
+        args = ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--timeout", "30", "--retries", "3"]
+        if self.raw_progress:
+            args += ["--progress-bar", "raw"]
         if index_url:
-            args += ["-i", index_url]
+            args += ["--index-url", index_url]
         if requirements is not None:
             args += ["-r", str(requirements)]
         else:
             args += packages
-        code, out, err = await self.run(*args)
+        code, out, err = await self.run(*args, env=None if proxy is None else _pip_environment(proxy))
         if code != 0:
             detail = _sanitize_error_text((err or out).strip())
             raise SetupError(SetupErrorCode.PIP_FAILED, f"pip 安装失败: {detail}")
+
+
+def _pip_environment(proxy: str) -> dict[str, str]:
+    """让 pip 使用指定线路。代理走环境变量，避免带凭据的地址出现在命令行里。"""
+    skipped = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "PIP_PROXY"}
+    env = {key: value for key, value in os.environ.items() if key.upper() not in skipped}
+    if proxy:
+        env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy, NO_PROXY="localhost,127.0.0.1")
+    else:
+        # Windows 上 pip 会读取注册表里的系统代理，"*" 才能真正直连。
+        env["NO_PROXY"] = "*"
+    return env
+
+
+def _parse_cuda_version(output: str) -> str | None:
+    # 新版驱动把 "CUDA Version" 改成了 "CUDA UMD Version"。
+    match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", output)
+    return f"{match.group(1)}.{match.group(2)}" if match else None
+
+
+class _SlowSource(SetupError):
+    """来源可用但明显过慢，且还有其他候选。"""
+
+    def __init__(self, speed_bps: float) -> None:
+        super().__init__(SetupErrorCode.NETWORK_UNREACHABLE, f"下载速度过慢（{speed_bps / 1024:.0f} KB/s）")
+        self.speed_bps = speed_bps
+
+
+class _SlowGuard:
+    def __init__(self, min_bps: float) -> None:
+        self.min_bps = min_bps
+        self._since = time.monotonic()
+        self._bytes = 0
+
+    def add(self, count: int, remaining: int | None = None) -> None:
+        if self.min_bps <= 0:
+            return
+        self._bytes += count
+        elapsed = time.monotonic() - self._since
+        if elapsed < _SLOW_WINDOW:
+            return
+        speed = self._bytes / elapsed
+        nearly_done = remaining is not None and remaining <= speed * _SLOW_KEEP_SECONDS
+        if speed < self.min_bps and not nearly_done:
+            raise _SlowSource(speed)
+        self._since, self._bytes = time.monotonic(), 0
 
 
 def _sanitize_error_text(value: str) -> str:
@@ -375,6 +466,10 @@ class _SpeedTracker:
             self._window.popleft()
 
     @property
+    def remaining(self) -> int | None:
+        return max(0, self.total - self.done) if self.total else None
+
+    @property
     def speed_bps(self) -> float:
         if len(self._window) < 2:
             return 0.0
@@ -419,6 +514,34 @@ class _SpeedTracker:
         self.job.emit("item_progress", **payload)
 
 
+class _PipOutput:
+    """把 pip 的逐行输出转成日志，把 raw 进度行转成下载进度事件。"""
+
+    def __init__(self, job: SetupJob) -> None:
+        self.job = job
+        self._name = "依赖包"
+        self._tracker: _SpeedTracker | None = None
+
+    def __call__(self, line: str) -> None:
+        progress = _PIP_PROGRESS.fullmatch(line)
+        if progress is None:
+            named = re.match(r"(?:Collecting|Downloading) ([A-Za-z0-9][A-Za-z0-9_.]*)", line)
+            if named and not named.group(1).startswith("http"):
+                self._name = named.group(1)
+            self.job.runtime_progress("pip_output", f"正在安装依赖 · {line}", output=line)
+            return
+        done, total = int(progress.group(1)), int(progress.group(2))
+        tracker = self._tracker
+        if tracker is None or done < tracker.done or tracker.total != (total or None):
+            tracker = self._tracker = _SpeedTracker(self.job, self._name, total=total or None)
+            self.job.emit("item_started", kind="pip", id=self._name)
+        tracker.add(done - tracker.done)
+        tracker.emit(kind="pip")
+        if total and done >= total:
+            self._tracker = None
+            self.job.emit("item_finished", kind="pip", id=tracker.id)
+
+
 class SetupExecutor:
     """Executes a plan against one ComfyUI root with cancel/rollback support."""
 
@@ -431,8 +554,10 @@ class SetupExecutor:
         secret_store: Any = None,
         session: aiohttp.ClientSession | None = None,
         url_rewriter=None,
+        network: NetworkRouter | None = None,
     ) -> None:
         self.manifest = manifest
+        self.network = network or NetworkRouter()
         self.install_dir = install_dir
         self.work_dir = work_dir
         self.secret_store = secret_store
@@ -441,7 +566,8 @@ class SetupExecutor:
         self._url_rewriter = url_rewriter  # test-only hook, never wired in prod
         self._job_counter = 0
         self.runtime_idle_timeout = _RUNTIME_IDLE_TIMEOUT
-        #: 镜像优选主机列表（manager 维护），_ordered_sources 按此排序。
+        self.pip_idle_timeout = _PIP_IDLE_TIMEOUT
+        #: 用户手动优选的镜像主机（manager 维护），排在自动选路结果之前。
         self.preferred_hosts: list[str] = []
 
     def _session_for(self) -> aiohttp.ClientSession:
@@ -450,7 +576,7 @@ class SetupExecutor:
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 headers={"User-Agent": "WineFoxDesktop/8.6 setup"},
-                timeout=aiohttp.ClientTimeout(total=300, connect=30, sock_read=300),
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=_CONNECT_TIMEOUT, sock_read=_READ_IDLE_TIMEOUT),
             )
             self._owns_session = True
         return self._session
@@ -601,7 +727,7 @@ class SetupExecutor:
             job.emit("item_started", step=state.index, kind="model", id=spec.id)
             await self._download_model(job, spec)
             state.items_done += 1
-            job.emit_throttled("item_finished", step=state.index, kind="model", id=spec.id)
+            job.emit("item_finished", step=state.index, kind="model", id=spec.id)
 
     async def _run_nodes(self, job: SetupJob, state: StepState, plan_step) -> None:
         state.items_total = len(plan_step.items)
@@ -612,7 +738,7 @@ class SetupExecutor:
             job.emit("item_started", step=state.index, kind="node", id=node.id)
             await self._install_node(job, node)
             state.items_done += 1
-            job.emit_throttled("item_finished", step=state.index, kind="node", id=node.id)
+            job.emit("item_finished", step=state.index, kind="node", id=node.id)
 
     async def _run_bridge(self, job: SetupJob, state: StepState, plan_step) -> None:
         custom_nodes = job.root / "custom_nodes"
@@ -641,60 +767,132 @@ class SetupExecutor:
         runner = await self._python_runner_for(job)
         for package in packages:
             job.emit("pip_started", step=state.index, package=package)
-            await runner.pip_install([package])
+            await self._pip_install(job, runner, [package], label=package)
             state.items_done += 1
 
     # ------------------------------------------------------------- runtime bootstrap
 
+    def _candidates(self, sources) -> list[Candidate]:
+        allowed = self.manifest.bridge.allowed_hosts
+        return self.network.candidates(
+            [source for source in sources if source.host in allowed], self.preferred_hosts,
+        )
+
+    async def _try_candidates(
+        self, job: SetupJob, candidates: list[Candidate], attempt, *, label: str, partial,
+    ) -> None:
+        """依次尝试「来源 × 线路」，断线续传、过慢换源，全部失败才报错。
+
+        ``attempt(candidate, min_bps)`` 执行一次下载；``partial()`` 返回已落盘的
+        可续传字节数，用来区分「中途断线」和「根本连不上」。
+        """
+        queue = [(candidate, True) for candidate in candidates]
+        slow: list[tuple[float, Candidate]] = []
+        last_error: SetupError | None = None
+        while queue:
+            candidate, guarded = queue.pop(0)
+            min_bps = _SLOW_BPS if guarded and (queue or slow) else 0.0
+            resumes = 0
+            while True:
+                self._probe_cancel_check(job)
+                job.runtime_progress("download", f"正在下载 {label}（{candidate.label}）")
+                before, started = partial(), time.monotonic()
+                try:
+                    await self._run_cancellable(job, attempt(candidate, min_bps))
+                except _SlowSource as exc:
+                    last_error = exc
+                    slow.append((exc.speed_bps, candidate))
+                    self.network.record(candidate.host, candidate.proxy, ok=True, speed_bps=exc.speed_bps)
+                    job.runtime_progress("download", f"{candidate.label}速度过慢，正在换源")
+                    break
+                except asyncio.TimeoutError:
+                    last_error = SetupError(
+                        SetupErrorCode.NETWORK_UNREACHABLE, f"{label} 下载停滞（长时间无响应，来源 {candidate.label}）",
+                    )
+                except SetupError as exc:
+                    if exc.code == SetupErrorCode.CANCELLED:
+                        raise
+                    last_error = exc
+                else:
+                    received = partial() - before
+                    elapsed = time.monotonic() - started
+                    if received >= _RESUME_MIN_BYTES and elapsed > 0:
+                        self.network.record(candidate.host, candidate.proxy, ok=True, speed_bps=received / elapsed)
+                    return
+                if last_error.code != SetupErrorCode.NETWORK_UNREACHABLE:
+                    break
+                if partial() - before >= _RESUME_MIN_BYTES and resumes < _MAX_RESUMES:
+                    resumes += 1
+                    job.runtime_progress("download", f"{candidate.label}连接中断，正在续传")
+                    await self._run_cancellable(job, asyncio.sleep(1))
+                    continue
+                self.network.record(candidate.host, candidate.proxy, ok=False)
+                break
+            if not queue and slow:
+                best = max(slow, key=lambda item: item[0])[1]
+                slow = []
+                queue.append((best, False))
+        if last_error is None:
+            raise SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"{label} 无可用来源")
+        if len(candidates) > 1:
+            raise SetupError(
+                last_error.code, f"{label} 下载失败，已尝试 {len(candidates)} 条线路。{last_error.message}",
+            )
+        raise last_error
+
+    async def _run_cancellable(self, job: SetupJob, operation) -> Any:
+        """等待下载的同时响应取消，不必等到下一个数据块。"""
+        task = asyncio.ensure_future(operation)
+        cancel_wait = asyncio.create_task(job.cancel_requested.wait())
+        try:
+            await asyncio.wait({task, cancel_wait}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                raise SetupError(SetupErrorCode.CANCELLED, "已取消")
+            return await task
+        finally:
+            cancel_wait.cancel()
+            task.cancel()
+            await asyncio.gather(task, cancel_wait, return_exceptions=True)
+
+    async def _download_archive(
+        self, job: SetupJob, sources: list[ModelSource], candidates: list[Candidate], dest: Path, *,
+        label: str, item_id: str, kind: str, timeout: aiohttp.ClientTimeout | None = None,
+    ) -> None:
+        def part_suffix(source) -> str:
+            # 各来源的内容不保证逐字节相同，断点分开存放，避免拼接出损坏文件。
+            index = sources.index(source)
+            return ".part" if index == 0 else f".{index}.part"
+
+        async def attempt(candidate: Candidate, min_bps: float) -> None:
+            url = await self._resolve_url(candidate.source.url)
+            await self._download_file(
+                job, url, dest, timeout=timeout, item_id=item_id, kind=kind,
+                part_suffix=part_suffix(candidate.source), proxy=candidate.proxy, min_bps=min_bps,
+            )
+            if dest.suffix == ".zip" and not await asyncio.to_thread(zipfile.is_zipfile, dest):
+                # 失效的镜像常用 200 返回一张网页。
+                dest.unlink(missing_ok=True)
+                raise SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"{candidate.host} 返回的不是有效压缩包")
+
+        def partial() -> int:
+            if dest.exists():
+                return dest.stat().st_size
+            parts = (dest.with_name(dest.name + part_suffix(source)) for source in sources)
+            return max((path.stat().st_size for path in parts if path.exists()), default=0)
+
+        dest.unlink(missing_ok=True)
+        await self._try_candidates(job, candidates, attempt, label=label, partial=partial)
+
     async def _download_runtime_file(self, job: SetupJob, sources, dest: Path, label: str) -> None:
         """Download a runtime component with a per-read timeout and cancellable waits."""
-        spec = ModelSpec(
-            id=label,
-            name=dest.name,
-            kind="bin",
-            dest=label,
-            min_gb=0.0,
-            sha256="",
-            sources=tuple(sources),
-            group="runtime",
+        sources = list(sources)
+        idle = min(self.runtime_idle_timeout, _READ_IDLE_TIMEOUT)
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=min(_CONNECT_TIMEOUT, idle), sock_read=idle)
+        job.emit("item_started", kind="runtime", id=label)
+        await self._download_archive(
+            job, sources, self._candidates(sources), dest, label=label, item_id=label, kind="runtime", timeout=timeout,
         )
-        last_error = None
-        for index, source in enumerate(self._ordered_sources(spec)):
-            if source.host not in self.manifest.bridge.allowed_hosts:
-                continue
-            url = await self._resolve_url(source.url)
-            job.emit("item_started", kind="runtime", id=label)
-            job.runtime_progress(label, f"正在下载 {label}（{source.host}）")
-            timeout = aiohttp.ClientTimeout(
-                total=None, connect=min(30, self.runtime_idle_timeout), sock_read=self.runtime_idle_timeout,
-            )
-            transfer = asyncio.create_task(self._download_file(
-                job, url, dest, timeout=timeout, item_id=label, part_suffix=".part" if index == 0 else f".{index}.part",
-            ))
-            cancel_wait = asyncio.create_task(job.cancel_requested.wait())
-            try:
-                await asyncio.wait({transfer, cancel_wait}, return_when=asyncio.FIRST_COMPLETED)
-                if job.cancel_requested.is_set():
-                    raise SetupError(SetupErrorCode.CANCELLED, "已取消")
-                await transfer
-            except asyncio.TimeoutError:
-                last_error = SetupError(
-                    SetupErrorCode.NETWORK_UNREACHABLE,
-                    f"{label} 下载停滞（{self.runtime_idle_timeout:g} 秒无响应，来源 {source.host}）",
-                )
-                continue
-            except SetupError as exc:
-                last_error = exc
-                if exc.code == SetupErrorCode.CANCELLED:
-                    raise
-                continue
-            finally:
-                cancel_wait.cancel()
-                transfer.cancel()
-                await asyncio.gather(transfer, cancel_wait, return_exceptions=True)
-            job.emit("item_finished", kind="runtime", id=label)
-            return
-        raise last_error or SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"{label} 无可用来源")
+        job.emit("item_finished", kind="runtime", id=label)
 
     async def _run_comfyui(self, job: SetupJob, state: StepState) -> None:
         """从 GitHub 官方 zip 安装 ComfyUI 本体到 job.root。"""
@@ -788,35 +986,35 @@ class SetupExecutor:
             await asyncio.to_thread(extracted.rename, target_dir)
         python_exe = str(python_path)
         get_pip = staging / "get-pip.py"
-        if embed.get_pip_url:
-            host = urlsplit(embed.get_pip_url).hostname or ""
-            if host in self.manifest.bridge.allowed_hosts:
-                pip_source = ModelSource(host=host, url=embed.get_pip_url)
-                await self._download_runtime_file(job, [pip_source], get_pip, "get-pip.py")
-                last_error = None
-                indexes = sorted(runtime.pip_index_urls, key=lambda url: urlsplit(url).hostname not in self.preferred_hosts)
-                for index_url in indexes:
-                    label = f"正在安装 pip（{urlsplit(index_url).hostname}）"
-                    job.runtime_progress("pip", label)
-                    runner = self._runtime_python_runner(job, python_exe, label)
-                    try:
-                        code, out, err = await runner.run(
-                            str(get_pip), "--no-warn-script-location", "--index-url", index_url,
-                        )
-                        if code == 0:
-                            last_error = None
-                            break
-                        last_error = SetupError(
-                            SetupErrorCode.PIP_FAILED,
-                            f"{label}失败，退出码 {code}。{_sanitize_error_text((err or out).strip())[-200:]}",
-                        )
-                    except SetupError as exc:
-                        if exc.code == SetupErrorCode.CANCELLED:
-                            raise
-                        last_error = exc
-                if last_error is not None:
-                    raise last_error
+        pip_sources = [
+            ModelSource(host=urlsplit(url).hostname or "", url=url)
+            for url in (embed.get_pip_url, *embed.get_pip_mirrors) if url
+        ]
+        if self._candidates(pip_sources):
+            await self._download_runtime_file(job, pip_sources, get_pip, "get-pip.py")
 
+            async def bootstrap(index_url: str, proxy: str, label: str) -> None:
+                runner = self._runtime_python_runner(job, python_exe, label)
+                code, out, err = await runner.run(
+                    str(get_pip), "--no-warn-script-location", "--index-url", index_url,
+                    env=_pip_environment(proxy),
+                )
+                if code != 0:
+                    raise SetupError(
+                        SetupErrorCode.PIP_FAILED,
+                        f"{label}失败，退出码 {code}。{_sanitize_error_text((err or out).strip())[-200:]}",
+                    )
+
+            await self._try_pip_indexes(job, runtime.pip_index_urls, "pip", bootstrap)
+            # 镜像上的 get-pip.py 可能固定在几年前的版本，旧 pip 装不了部分新包，也没有下载进度。
+            try:
+                await self._pip_install(
+                    job, self._runtime_python_runner(job, python_exe, "升级 pip"), ["--upgrade", "pip"], label="新版 pip",
+                )
+            except SetupError as exc:
+                if exc.code == SetupErrorCode.CANCELLED:
+                    raise
+                job.runtime_progress("pip", "pip 升级失败，继续使用当前版本")
         job.runtime_progress("verify_pip", "正在验证 Python 和 pip")
         runner = self._runtime_python_runner(job, python_exe, "验证 pip")
         code, _out, _err = await runner.run("-m", "pip", "--version")
@@ -890,27 +1088,88 @@ class SetupExecutor:
                         index = runtime.torch_index_by_cuda[candidate]
                         break
             label = f"CUDA {cuda}"
-        else:
+            if not index:
+                # 驱动太旧，没有匹配的 CUDA 版本；装 CPU 版好过什么都不装。
+                job.runtime_progress("gpu", f"显卡驱动仅支持 CUDA {cuda}，版本过旧，将安装 CPU 版 PyTorch")
+                cuda = None
+        if not cuda:
             index = runtime.torch_cpu_index
             label = "CPU"
         job.emit("gpu_detected", cuda=cuda or "", torch_index=label)
 
         if index and runtime.torch_packages:
-            await runner.pip_install([*runtime.torch_packages, "--index-url", index])
+            packages = list(runtime.torch_packages)
+            if cuda and await self._has_cpu_torch(runner):
+                # pip 认为 CPU 版已满足要求，不强制就不会换成 CUDA 版。
+                packages = ["--force-reinstall", *packages]
+
+            async def install_torch(index_url: str, proxy: str, _label: str) -> None:
+                await runner.pip_install(packages, index_url=index_url, proxy=proxy)
+
+            await self._try_pip_indexes(job, self._torch_indexes(index), "PyTorch", install_torch)
 
         requirements = job.root / "requirements.txt"
         if requirements.is_file():
-            last_error = None
-            for index_url in runtime.pip_index_urls:
-                try:
-                    await runner.pip_install([], requirements=requirements, index_url=index_url)
-                    last_error = None
-                    break
-                except SetupError as exc:
-                    last_error = exc
-            if last_error is not None:
-                raise last_error
+            await self._pip_install(job, runner, [], requirements=requirements, label="ComfyUI 依赖")
+        await asyncio.to_thread(self._write_launcher, job, runner.executable, cpu=not cuda)
         job.emit("runtime_installed", component="requirements", torch=label)
+
+    async def _has_cpu_torch(self, runner: PythonRunner) -> bool:
+        code, out, _err = await runner.run("-c", "from importlib.metadata import version; print(version('torch'))")
+        return code == 0 and "+cu" not in out
+
+    def _torch_indexes(self, official: str) -> list[str]:
+        channel = official.rstrip("/").rsplit("/", 1)[-1]
+        return [official, *(f"{mirror.rstrip('/')}/{channel}" for mirror in self.manifest.runtime.torch_index_mirrors)]
+
+    async def _try_pip_indexes(self, job: SetupJob, index_urls, label: str, install) -> None:
+        """按选路结果依次尝试 pip 索引；与网络无关的失败不重复尝试。"""
+        sources = [ModelSource(host=urlsplit(url).hostname or "", url=url) for url in index_urls]
+        last_error: SetupError | None = None
+        for candidate in self.network.candidates(sources, self.preferred_hosts):
+            self._probe_cancel_check(job)
+            message = f"正在安装 {label}（{candidate.label}）"
+            job.runtime_progress("pip", message)
+            try:
+                await install(candidate.source.url, candidate.proxy, message)
+                return
+            except SetupError as exc:
+                if exc.code == SetupErrorCode.CANCELLED or not _PIP_NETWORK_ERROR.search(exc.message):
+                    raise
+                last_error = exc
+                self.network.record(candidate.host, candidate.proxy, ok=False)
+        raise last_error or SetupError(SetupErrorCode.CONFIG_INVALID, "清单未提供 pip 镜像")
+
+    async def _pip_install(
+        self, job: SetupJob, runner: PythonRunner, packages: list[str], *, requirements: Path | None = None, label: str,
+    ) -> None:
+        runtime = self.manifest.runtime
+        if runtime is None or not runtime.pip_index_urls:
+            await runner.pip_install(packages, requirements=requirements)
+            return
+
+        async def install(index_url: str, proxy: str, _label: str) -> None:
+            await runner.pip_install(packages, requirements=requirements, index_url=index_url, proxy=proxy)
+
+        await self._try_pip_indexes(job, runtime.pip_index_urls, label, install)
+
+    def _write_launcher(self, job: SetupJob, python_exe: str, *, cpu: bool) -> None:
+        """从零装机后没有现成的启动方式，在 ComfyUI 旁边放一个启动脚本。"""
+        base = job.root.parent
+        launcher = base / "启动 ComfyUI.bat"
+        python = Path(python_exe)
+        if launcher.exists() or job.profile.split(":")[-1] != "bootstrap" or not python.is_relative_to(base):
+            return
+        self._snapshot(job, launcher)
+        lines = [
+            "@echo off",
+            "chcp 65001 >nul",
+            'cd /d "%~dp0"',
+            f'"{python.relative_to(base)}" -s "{job.root.name}\\main.py" --windows-standalone-build{" --cpu" if cpu else ""}',
+            "pause",
+            "",
+        ]
+        launcher.write_bytes("\r\n".join(lines).encode("utf-8"))
 
     async def _detect_cuda(self, job: SetupJob) -> str | None:
         """nvidia-smi 探测驱动支持的 CUDA 版本（如 "12.8"）。"""
@@ -919,17 +1178,17 @@ class SetupExecutor:
                 "nvidia-smi",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
             )
         except OSError:
             return None
         try:
             stdout, _stderr = await asyncio.wait_for(proc.communicate(), 10.0)
         except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
             return None
-        match = re.search(r"CUDA Version:\s*([0-9]+)\.([0-9]+)", stdout.decode("utf-8", "replace"))
-        if not match:
-            return None
-        return f"{match.group(1)}.{match.group(2)}"
+        return _parse_cuda_version(stdout.decode("utf-8", "replace"))
 
     async def _run_manual_resolve(self, job: SetupJob, state: StepState) -> None:
         """对清单里“需手动放置”的文件做 Civitai 自动解析下载（尽力而为）。
@@ -939,25 +1198,22 @@ class SetupExecutor:
         """
         from civitai_api import CivitaiClient
 
-        from . import net_env
-
-        pending = [mf for mf in self.manifest.manual_files if not (job.root / mf.dest).is_file()]
+        # 形如「PVC / 3d_style」的条目是一组文件的说明，目标是目录，不能自动下载。
+        pending = [
+            mf for mf in self.manifest.manual_files
+            if Path(mf.dest).name == mf.name and not (job.root / mf.dest).is_file()
+        ]
         if not pending:
             job.emit("runtime_skipped", component="manual", reason="无缺失文件")
             return
         state.items_total = len(pending)
         api_token = ""
-        proxy = ""
         try:
             if self.secret_store is not None:
                 api_token = str(self.secret_store.get_secret("civitai_api_token") or "")
         except Exception:
             api_token = ""
-        try:
-            proxy, _src = net_env.effective_proxy("")
-        except Exception:
-            proxy = ""
-        client = CivitaiClient(api_token=api_token, proxy=proxy, timeout=45)
+        client = CivitaiClient(api_token=api_token, proxy=self.network.proxy, timeout=45)
         for mf in pending:
             if job.cancel_requested.is_set():
                 return
@@ -1022,8 +1278,8 @@ class SetupExecutor:
                 probe.error_message or "未找到 Python，无法安装依赖",
             )
         runner = PythonRunner(
-            probe.executable, idle_timeout=self.runtime_idle_timeout, cancelled=job.cancel_requested,
-            on_output=lambda line: job.runtime_progress("pip_output", f"正在安装依赖 · {line}", output=line),
+            probe.executable, timeout=None, idle_timeout=self.pip_idle_timeout, cancelled=job.cancel_requested,
+            on_output=_PipOutput(job),
         )
         min_major, min_minor = self.manifest.python.min_version
         try:
@@ -1035,6 +1291,7 @@ class SetupExecutor:
                 SetupErrorCode.PYTHON_UNSUPPORTED,
                 f"Python {major}.{minor} 低于最低要求 {min_major}.{min_minor}",
             )
+        runner.raw_progress = await runner.supports_raw_progress()
         return runner
 
     # ------------------------------------------------------------- models
@@ -1044,45 +1301,34 @@ class SetupExecutor:
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".part")
         prog = part.with_name(part.name + ".prog")
-        last_error: SetupError | None = None
-        for source in self._ordered_sources(model):
-            if source.host not in self.manifest.bridge.allowed_hosts:
-                continue
-            url = await self._resolve_url(source.url)
-            try:
-                await self._download_to_part(job, url, part, model)
-            except SetupError as exc:
-                # 网络错误/取消：保留 .part/.prog 断点，重试或换源时续传。
-                last_error = exc
-                if exc.code == SetupErrorCode.CANCELLED:
-                    raise
-                continue
+
+        async def attempt(candidate: Candidate, min_bps: float) -> None:
+            url = await self._resolve_url(candidate.source.url)
+            # 网络错误/取消：保留 .part/.prog 断点，重试或换源时续传。
+            await self._download_to_part(job, url, part, model, proxy=candidate.proxy, min_bps=min_bps)
             try:
                 await asyncio.to_thread(self._verify_part, part, model)
-            except SetupError as exc:
+            except SetupError:
                 # 校验失败说明已有数据不可信：清除断点后换源重下。
-                last_error = exc
                 for stale in (part, prog):
                     try:
                         stale.unlink(missing_ok=True)
                     except OSError:
                         pass
-                continue
-            self._snapshot(job, target)
-            await asyncio.to_thread(os.replace, part, target)
-            return
-        raise last_error or SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"模型 {model.name} 无可用来源")
+                raise
 
-    def _ordered_sources(self, model: ModelSpec) -> list:
-        """按优选镜像排序来源：preferred_hosts 中的主机优先，其余保持清单顺序。"""
-        preferred = [str(h).strip().lower() for h in (self.preferred_hosts or []) if str(h or "").strip()]
-        if not preferred:
-            return list(model.sources)
+        await self._try_candidates(
+            job, self._candidates(model.sources), attempt,
+            label=model.name, partial=lambda: self._partial_bytes(part, prog),
+        )
+        self._snapshot(job, target)
+        await asyncio.to_thread(os.replace, part, target)
 
-        def rank(source) -> tuple:
-            host = str(source.host or "").strip().lower()
-            return (preferred.index(host) if host in preferred else len(preferred),)
-        return sorted(model.sources, key=rank)
+    def _partial_bytes(self, part: Path, prog: Path) -> int:
+        saved = self._load_prog(prog)
+        if saved is not None:
+            return saved["prefix"] + sum(int(value) for value in saved.get("done") or ())
+        return part.stat().st_size if part.exists() else 0
 
     async def _resolve_url(self, url: str) -> str:
         if self._url_rewriter is None:
@@ -1092,20 +1338,24 @@ class SetupExecutor:
             return await result
         return result
 
-    async def _download_to_part(self, job: SetupJob, url: str, part: Path, model: ModelSpec) -> None:
+    async def _download_to_part(
+        self, job: SetupJob, url: str, part: Path, model: ModelSpec, *, proxy: str = "", min_bps: float = 0.0,
+    ) -> None:
+        route = {"proxy": proxy} if proxy else {}
+        guard = _SlowGuard(min_bps)
         prog = part.with_name(part.name + ".prog")
         saved_prog = self._load_prog(prog)
 
         if saved_prog is not None:
             # 上次多连接下载中断：按原分片计划继续。
             self._probe_cancel_check(job)
-            final_url = await self._resolve_final_url(job, url)
-            await self._download_multiconn(job, final_url, part, prog, model, saved_prog)
+            final_url = await self._resolve_final_url(job, url, route)
+            await self._download_multiconn(job, final_url, part, prog, model, saved_prog, route=route, guard=guard)
             return
 
         # 单连接前缀是可信的（追加写）；据此探测总量与 Range 支持。
         resume_from = part.stat().st_size if part.exists() else 0
-        final_url, status, total = await self._probe_download(job, url, resume_from)
+        final_url, status, total = await self._probe_download(job, url, resume_from, route)
         if status == 416:
             # 前缀已是完整文件（服务器确认无剩余字节）。
             if part.exists() and part.stat().st_size > 0:
@@ -1118,13 +1368,14 @@ class SetupExecutor:
             await self._download_multiconn(
                 job, final_url, part, prog, model,
                 {"total": total, "prefix": resume_from, "slices": None, "done": None},
+                route=route, guard=guard,
             )
             return
 
         tracker = _SpeedTracker(job, model.id, total=total, offset=resume_from)
         resp_headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
         try:
-            async with self._session_for().get(final_url, headers=resp_headers, allow_redirects=False, ssl=True) as resp:
+            async with self._session_for().get(final_url, headers=resp_headers, allow_redirects=False, ssl=True, **route) as resp:
                 if resp.status not in (200, 206):
                     body = (await resp.read()).decode("utf-8", "replace")[:200]
                     raise SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"下载失败 HTTP {resp.status} {body.strip()}")
@@ -1136,6 +1387,7 @@ class SetupExecutor:
                         fh.write(chunk)
                         tracker.add(len(chunk))
                         tracker.emit()
+                        guard.add(len(chunk), tracker.remaining)
             tracker.emit_final()  # 终态：确保 UI 收到 100% 收口
         except aiohttp.ClientError as exc:
             raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"网络错误: {exc}") from exc
@@ -1145,7 +1397,7 @@ class SetupExecutor:
         if job.cancel_requested.is_set():
             raise SetupError(SetupErrorCode.CANCELLED, "已取消")
 
-    async def _resolve_final_url(self, job: SetupJob, url: str) -> str:
+    async def _resolve_final_url(self, job: SetupJob, url: str, route: dict[str, str]) -> str:
         """跟随重定向拿到最终下载地址（分片请求不再各自处理重定向）。"""
         current = url
         hops = 0
@@ -1153,7 +1405,7 @@ class SetupExecutor:
             self._probe_cancel_check(job)
             try:
                 async with self._session_for().get(
-                    current, headers={"Range": "bytes=0-0"}, allow_redirects=False, ssl=True
+                    current, headers={"Range": "bytes=0-0"}, allow_redirects=False, ssl=True, **route
                 ) as resp:
                     if resp.status in (301, 302, 303, 307, 308):
                         location = resp.headers.get("Location")
@@ -1168,7 +1420,9 @@ class SetupExecutor:
             except aiohttp.ClientError as exc:
                 raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"网络错误: {exc}") from exc
 
-    async def _probe_download(self, job: SetupJob, url: str, resume_from: int) -> tuple[str, int, int | None]:
+    async def _probe_download(
+        self, job: SetupJob, url: str, resume_from: int, route: dict[str, str],
+    ) -> tuple[str, int, int | None]:
         """以最小流量探测：最终地址、响应码（200/206/416）与总大小。"""
         current = url
         hops = 0
@@ -1176,7 +1430,9 @@ class SetupExecutor:
             self._probe_cancel_check(job)
             headers = {"Range": f"bytes={resume_from}-"} if resume_from else {"Range": "bytes=0-0"}
             try:
-                resp = await self._session_for().get(current, headers=headers, allow_redirects=False, ssl=True)
+                resp = await self._session_for().get(
+                    current, headers=headers, allow_redirects=False, ssl=True, **route,
+                )
             except aiohttp.ClientError as exc:
                 raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"网络错误: {exc}") from exc
             if resp.status in (301, 302, 303, 307, 308):
@@ -1231,6 +1487,9 @@ class SetupExecutor:
         prog: Path,
         model: ModelSpec,
         plan: dict,
+        *,
+        route: dict[str, str],
+        guard: _SlowGuard,
     ) -> None:
         total: int = plan["total"]
         completed_prefix: int = plan["prefix"]
@@ -1275,7 +1534,9 @@ class SetupExecutor:
                 return
             req_headers = {"Range": f"bytes={pos}-{end}"}
             try:
-                async with self._session_for().get(url, headers=req_headers, allow_redirects=False, ssl=True) as resp:
+                async with self._session_for().get(
+                    url, headers=req_headers, allow_redirects=False, ssl=True, **route,
+                ) as resp:
                     if resp.status != 206:
                         body = (await resp.read()).decode("utf-8", "replace")[:160]
                         raise SetupError(
@@ -1296,12 +1557,18 @@ class SetupExecutor:
                                 if now - last_persist >= 3.0:
                                     last_persist = now
                                     _persist()
+                            guard.add(len(chunk), tracker.remaining)
             except aiohttp.ClientError as exc:
                 raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"分片 {index} 网络错误: {exc}") from exc
 
+        tasks = [asyncio.create_task(fetch_slice(i)) for i in range(len(slices))]
         try:
-            await asyncio.gather(*(fetch_slice(i) for i in range(len(slices))))
-        except Exception:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # 先停掉其余分片再保存断点：否则它们会和换源后的下载同时写同一个文件。
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             _persist()  # 保留进度：下次重试从分片断点继续
             raise
         _persist()
@@ -1330,8 +1597,9 @@ class SetupExecutor:
         parts = urlsplit(next_url)
         if parts.scheme != "https":
             raise SetupError(SetupErrorCode.SOURCE_UNTRUSTED, "重定向到非 HTTPS 地址被拒绝")
-        if parts.hostname and parts.hostname not in self.manifest.bridge.allowed_hosts:
-            raise SetupError(SetupErrorCode.SOURCE_UNTRUSTED, f"重定向到未授权主机 {parts.hostname} 被拒绝")
+        host = (parts.hostname or "").lower()
+        if host not in self.manifest.bridge.allowed_hosts and not host.endswith(self.manifest.redirect_host_suffixes):
+            raise SetupError(SetupErrorCode.SOURCE_UNTRUSTED, f"重定向到未授权主机 {host} 被拒绝")
         return next_url
 
     def _verify_part(self, part: Path, model: ModelSpec) -> None:
@@ -1352,24 +1620,16 @@ class SetupExecutor:
         staging = job.work_dir / "nodes" / node.id
         staging.mkdir(parents=True, exist_ok=True)
         zip_path = staging / f"{node.repo_name}-{node.ref[:8]}.zip"
-        # GitHub 官方源优先，ghfast/gh-proxy 镜像回退（国内直连慢或超时）。
-        candidates = [node.archive_url]
+        # 地址来自固定到提交 SHA 的清单，GitHub 官方源不可用时回退到镜像。
         runtime = self.manifest.runtime
-        for prefix in (runtime.github_mirror_prefixes if runtime else ()):
-            candidates.append(f"{prefix}{node.archive_url}")
-        last_error = None
-        for url in candidates:
-            resolved = await self._resolve_url(url)
-            try:
-                await self._download_file(job, resolved, zip_path)
-                last_error = None
-                break
-            except SetupError as exc:
-                last_error = exc
-                if exc.code == SetupErrorCode.CANCELLED:
-                    raise
-        if last_error is not None:
-            raise last_error
+        urls = [node.archive_url, *(
+            f"{prefix}{node.archive_url}" for prefix in (runtime.github_mirror_prefixes if runtime else ())
+        )]
+        sources = [ModelSource(host=urlsplit(url).hostname or "", url=url) for url in urls]
+        await self._download_archive(
+            job, sources, self.network.candidates(sources, self.preferred_hosts), zip_path,
+            label=node.name, item_id=node.id, kind="node",
+        )
         extracted = staging / "extract"
         if extracted.exists():
             await asyncio.to_thread(shutil.rmtree, extracted)
@@ -1393,12 +1653,12 @@ class SetupExecutor:
                 cleaned = await asyncio.to_thread(self._gitless_requirements, req)
                 if cleaned:
                     runner = await self._python_runner_for(job)
-                    await runner.pip_install([], requirements=cleaned)
+                    await self._pip_install(job, runner, [], requirements=cleaned, label=f"{node.name} 依赖")
         job.emit("node_installed", id=node.id, ref=node.ref[:12])
 
     async def _download_file(
         self, job: SetupJob, url: str, dest: Path, *, timeout: aiohttp.ClientTimeout | None = None,
-        item_id: str | None = None, part_suffix: str = ".part",
+        item_id: str = "", kind: str = "node", part_suffix: str = ".part", proxy: str = "", min_bps: float = 0.0,
     ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + part_suffix)
@@ -1406,7 +1666,10 @@ class SetupExecutor:
         current = url
         hops = 0
         headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
-        request_options = {"timeout": timeout} if timeout else {}
+        request_options: dict[str, Any] = {"timeout": timeout} if timeout else {}
+        if proxy:
+            request_options["proxy"] = proxy
+        guard = _SlowGuard(min_bps)
         resp = None
         while True:
             if job.cancel_requested.is_set():
@@ -1418,9 +1681,9 @@ class SetupExecutor:
             except asyncio.TimeoutError:
                 raise
             except aiohttp.ClientError as exc:
-                if item_id:
-                    raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id} 无法连接下载来源") from None
-                raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"网络错误: {exc}") from exc
+                raise SetupError(
+                    SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id or dest.stem} 无法连接下载来源",
+                ) from exc
             if resp.status in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
                 resp.release()
@@ -1447,7 +1710,6 @@ class SetupExecutor:
             resp.release()
             raise SetupError(SetupErrorCode.DOWNLOAD_FAILED, f"下载失败 HTTP {resp.status}")
         tracker = _SpeedTracker(job, item_id or dest.stem, total=total, offset=resume_from)
-        kind = "runtime" if item_id else "node"
         try:
             with open(part, mode) as fh:
                 async for chunk in resp.content.iter_chunked(_CHUNK):
@@ -1456,13 +1718,12 @@ class SetupExecutor:
                     fh.write(chunk)
                     tracker.add(len(chunk))
                     tracker.emit(kind=kind)
+                    guard.add(len(chunk), tracker.remaining)
             tracker.emit_final(kind=kind)
         except asyncio.TimeoutError:
             raise
         except aiohttp.ClientError:
-            if item_id:
-                raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id} 下载连接中断") from None
-            raise
+            raise SetupError(SetupErrorCode.NETWORK_UNREACHABLE, f"{item_id or dest.stem} 下载连接中断") from None
         finally:
             resp.release()
         await asyncio.to_thread(os.replace, part, dest)

@@ -220,6 +220,7 @@ def _job_summary(job: Any) -> dict[str, Any]:
         "error_message": job.error_message,
         "runtime_message": getattr(job, "runtime_message", ""),
         "runtime_log": list(getattr(job, "runtime_log", ())),
+        "current_item": getattr(job, "current_item", None),
         "steps": [s.to_dict() for s in job.steps],
     }
 
@@ -312,7 +313,7 @@ async def handle_setup_mirrors_probe(request: web.Request) -> web.Response:
 async def handle_setup_mirrors_preference(request: web.Request) -> web.Response:
     manager = _setup(request)
     if request.method == "GET":
-        return _json({"preferred_host": manager.preferred_host})
+        return _json({"preferred_host": manager.preferred_host, **await manager.network_status()})
     body = await _json_body(request, required=False)
     host = str((body or {}).get("preferred_host") or "").strip()
     manager.set_preferred_host(host)  # 空串表示恢复自动顺序

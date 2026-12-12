@@ -22,6 +22,7 @@ export class ModelsView {
 
   async mount(container) {
     this.root = container;
+    this.applyRequestedTab();
     this.render();
     this.data = store.get("models");
     this.connectionRevision = store.get("connectionCatalogRevision") || 0;
@@ -268,7 +269,20 @@ export class ModelsView {
     this.envView?.dispose();
   }
 
+  /* 其他页面可以指定打开哪个标签（如首次设置的「去自动安装」）。 */
+  applyRequestedTab() {
+    const tab = store.get("modelsTab");
+    if (!tab) return false;
+    store.set("modelsTab", null);
+    this.tab = tab;
+    return true;
+  }
+
   activate() {
+    if (this.applyRequestedTab()) {
+      this.renderTabs();
+      this.renderBody();
+    }
     if (this.connectionRevision !== (store.get("connectionCatalogRevision") || 0)) {
       void this.load();
       return;

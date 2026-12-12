@@ -34,6 +34,8 @@
     }
   },
 
+  "redirect_host_suffixes": [".hf.co", ".huggingface.co", ".npmmirror.com", ".githubusercontent.com"],
+
   "python": {
     "min_version": [3, 10],
     "probe_requires_pip": true,
@@ -62,6 +64,7 @@
       "version": "3.11.9",
       "install_dir": "python_embeded",
       "get_pip_url": "https://bootstrap.pypa.io/get-pip.py",
+      "get_pip_mirrors": ["https://mirrors.aliyun.com/pypi/get-pip.py"],
       "sources": [
         {"host": "www.python.org", "url": "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"},
         {"host": "mirrors.huaweicloud.com", "url": "https://mirrors.huaweicloud.com/python/3.11.9/python-3.11.9-embed-amd64.zip"},
@@ -94,7 +97,12 @@
         "12.4": "https://download.pytorch.org/whl/cu124",
         "12.2": "https://download.pytorch.org/whl/cu121"
       },
-      "cpu_index": "https://download.pytorch.org/whl/cpu"
+      "cpu_index": "https://download.pytorch.org/whl/cpu",
+      "index_mirrors": [
+        "https://mirrors.nju.edu.cn/pytorch/whl/",
+        "https://mirror.sjtu.edu.cn/pytorch-wheels/"
+      ],
+      "sample_path": "cu128/torch-2.9.1%2Bcu128-cp311-cp311-win_amd64.whl"
     }
   },
 

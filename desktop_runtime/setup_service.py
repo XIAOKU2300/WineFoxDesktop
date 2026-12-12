@@ -109,7 +109,8 @@ class EnvironmentStatus:
             return "no_root"
         missing = any(not n.present for n in self.nodes.values()) or any(
             (not m.present) or m.corrupt for m in self.models.values()
-        ) or not self.bridge.installed or any(not mf.present for mf in self.manual)
+        ) or not self.bridge.installed
+        # 手动文件只服务于旧工作流，且无法自动修复，不影响环境是否就绪。
         return "repair_needed" if missing else "ready"
 
     @property

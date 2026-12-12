@@ -24,6 +24,12 @@ const LOCAL_LORA_SCAN_TIMEOUT: Duration = Duration::from_secs(45);
 // Keep the panel connection open for the sidecar's official-source lookup and
 // fallback, including the settings view's 34-second connection test.
 const CHARACTER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(40);
+// First-run setup talks to services outside the sidecar: a cold ComfyUI can take
+// several seconds to list its nodes, and mirror tests cover many slow hosts.
+const COMFYUI_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+const AI_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const CONNECTION_TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn request_timeout(sidecar_path: &str) -> Duration {
     let path = sidecar_path
@@ -33,6 +39,16 @@ fn request_timeout(sidecar_path: &str) -> Duration {
         "/api/v1/lora/search" => LORA_SEARCH_TIMEOUT,
         "/api/v1/lora/preview" => LORA_PREVIEW_TIMEOUT,
         "/api/v1/lora/library/scan-local" => LOCAL_LORA_SCAN_TIMEOUT,
+        "/api/v1/comfyui"
+        | "/api/v1/comfyui/probe"
+        | "/api/v1/probe"
+        | "/api/v1/catalog"
+        | "/api/v1/models"
+        | "/api/v1/diagnostics"
+        | "/api/v1/lora/bridge/probe" => COMFYUI_PROBE_TIMEOUT,
+        "/api/v1/lora/test-connection" => CONNECTION_TEST_TIMEOUT,
+        "/api/v1/ai/models" | "/api/v1/ai/test" => AI_REQUEST_TIMEOUT,
+        _ if path.starts_with("/api/v1/setup/") => SETUP_TIMEOUT,
         "/api/v1/characters" | "/api/v1/characters/preview" | "/api/v1/characters/test" => {
             CHARACTER_LOOKUP_TIMEOUT
         }
@@ -298,6 +314,25 @@ mod tests {
         ] {
             assert_eq!(request_timeout(path), Duration::from_secs(5), "{path}");
         }
+    }
+
+    #[test]
+    fn setup_and_connection_tests_outlive_the_default_panel_timeout() {
+        for path in [
+            "/api/v1/comfyui/probe",
+            "/api/v1/catalog",
+            "/api/v1/setup/mirrors/probe",
+            "/api/v1/setup/plans",
+            "/api/v1/ai/test",
+            "/api/v1/lora/test-connection",
+        ] {
+            assert!(
+                request_timeout(path) >= Duration::from_secs(45),
+                "{path}"
+            );
+        }
+        assert_eq!(request_timeout("/api/v1/health"), Duration::from_secs(5));
+        assert_eq!(request_timeout("/api/v1/setupish"), Duration::from_secs(5));
     }
 
     #[test]

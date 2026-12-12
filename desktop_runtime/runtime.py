@@ -57,6 +57,9 @@ class DesktopRuntime:
             install_dir=self.paths.install_dir,
             work_dir=self.paths.root / "setup_work",
             secret_store=self.config,
+            # 与 LoRA 下载共用设置里的代理；留空时自动识别系统代理。
+            proxy_setting=lambda: (self.config.snapshot().get("lora_download") or {}).get("proxy") or "",
+            auto_select_sources=True,
         )
         self.server = WineFoxBackendServer(
             engine=self.engine,

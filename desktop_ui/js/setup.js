@@ -112,6 +112,10 @@ function pickDirectory(kind) {
   });
 }
 
+/* 桌面壳用自定义协议转发面板请求，整段响应读完才返回，事件流在任务结束前收不到任何
+ * 内容也不会报错。此时直接轮询，否则下载期间界面没有进度。 */
+const streamsEvents = () => !/winefox-panel/.test(`${window.location.protocol || ""}${window.location.hostname || ""}`);
+
 export class EnvSetupView {
   constructor() {
     this.root = null;
@@ -142,6 +146,7 @@ export class EnvSetupView {
     this.mirrorProbing = false;
     this.mirrorResults = null;
     this.preferredHost = "";
+    this.proxyDisplay = "";
     this.installRoot = "";
     this.selectedRoot = "";
     this.runtimeNote = "";
@@ -174,7 +179,7 @@ export class EnvSetupView {
       void this.load();
     } else {
       this.render();
-      if (this.activeJobId && !this.eventSource) this.subscribeJob(this.activeJobId);
+      if (this.activeJobId && !this.eventSource && this.jobIsActive()) this.subscribeJob(this.activeJobId);
     }
   }
 
@@ -215,6 +220,7 @@ export class EnvSetupView {
       this.summary = summary;
       this.capabilities = capabilities;
       this.preferredHost = pref?.preferred_host || "";
+      this.proxyDisplay = pref?.proxy || "";
       this.loaded = true;
       this.loading = false;
       // 恢复：若存在未结束的任务，自动接管其进度
@@ -367,7 +373,10 @@ export class EnvSetupView {
     if (!hosts.length) return null;
     const probing = this.mirrorProbing;
     const results = this.mirrorResults;
-    const fastest = results?.fastest_host || "";
+    // 结果里还有 Python、pip 等来源，「最快」只在列出的模型镜像之间比较。
+    const fastest = (results?.items || [])
+      .filter((item) => item.ok && hosts.includes(item.host))
+      .sort((a, b) => b.speed_bps - a.speed_bps)[0]?.host || "";
     const rows = hosts.map((host) => {
       const r = (results?.items || []).find((item) => item.host === host);
       const isPreferred = this.preferredHost === host;
@@ -380,7 +389,7 @@ export class EnvSetupView {
         metric = r.ok
           ? el("span", { class: "setup-card-value" }, [
               esc(fmtSpeed(r.speed_bps)),
-              el("span", { class: "setup-card-sub" }, esc(` · 首字节 ${Math.round(r.latency_ms)}ms`)),
+              el("span", { class: "setup-card-sub" }, esc(` · ${r.route === "proxy" ? "代理" : "直连"} · 首字节 ${Math.round(r.latency_ms)}ms`)),
             ])
           : el("span", { class: "setup-card-value", style: "color:var(--danger)" }, esc(`不可用 ${r.error || ""}`.trim()));
       }
@@ -400,13 +409,13 @@ export class EnvSetupView {
       this.preferredHost
         ? el("button", { class: "btn btn-sm", id: "setup-mirror-auto", type: "button", disabled: probing }, esc("恢复自动"))
         : null,
-      el("span", { class: "hint" }, "下载会优先使用优选镜像；多连接加速对大模型自动生效。"),
+      el("span", { class: "hint" }, this.preferredHost ? "下载优先使用你选的镜像，失败或过慢时自动换源。" : "开始安装时会自动测速，选择最快的来源和线路。"),
     ]);
     return el("section", { id: "setup-mirrors", class: "section-card" }, [
       el("div", { class: "sec-head" }, [
         el("div", {}, [
           el("h3", {}, "下载镜像"),
-          el("div", { class: "hint" }, "官方源与镜像源实测对比；选择更快的源可显著缩短模型下载时间。"),
+          el("div", { class: "hint" }, this.proxyDisplay ? `已识别代理 ${this.proxyDisplay}，每个来源会比较直连和代理。` : "未检测到可用代理，全部使用直连。"),
         ]),
       ]),
       el("div", { class: "sec-body stack-2" }, [...rows, actions]),
@@ -424,8 +433,9 @@ export class EnvSetupView {
     this.mirrorResults = null;
     this.render();
     try {
-      const results = await withDeadline((signal) => api.setupMirrorProbe({ signal }), 30000, "镜像测速超时");
+      const results = await withDeadline((signal) => api.setupMirrorProbe({ signal }), 50000, "镜像测速超时");
       this.mirrorResults = results;
+      this.proxyDisplay = results?.proxy || "";
     } catch (error) {
       toast("镜像测速失败：" + error.message, "err");
     } finally {
@@ -586,7 +596,7 @@ export class EnvSetupView {
     }
     const head = el("div", { class: "sec-head" }, [
       el("div", {}, [
-        el("h3", this.jobHeadTitle(job.status)),
+        el("h3", {}, this.jobHeadTitle(job.status)),
         el("div", { class: "hint" }, this.jobHeadHint(job)),
       ]),
       el("span", { class: "badge " + this.jobStatusCls(job.status) }, esc(this.jobStatusLabel(job.status))),
@@ -634,11 +644,11 @@ export class EnvSetupView {
       if (item.speed_bps) parts.push(`${fmtSpeed(item.speed_bps)}`);
       const eta = fmtEta(item.eta_s);
       if (eta) parts.push(`剩余 ${eta}`);
-      return `正在下载 · ${parts.join(" · ")}`;
+      return `正在下载 ${item.id} · ${parts.join(" · ")}`;
     }
+    if (this.runtimeNote || job.runtime_message) return this.runtimeNote || job.runtime_message;
     if (this.currentItem) return "正在安装组件";
     if (this.currentPip) return `正在安装依赖 ${this.currentPip}`;
-    if (this.runtimeNote || job.runtime_message) return this.runtimeNote || job.runtime_message;
     if (job.status === "rolling_back") return this.rollbackFailure ? `回滚受阻：${this.rollbackFailure}` : "正在恢复安装前的文件…";
     if (job.status === "running") {
       const running = job.steps.find((s) => s.status === "running");
@@ -670,7 +680,7 @@ export class EnvSetupView {
   renderJobStep(step) {
     const running = step.status === "running";
     const sub = [];
-    if (running && ["models", "nodes", "comfyui", "python_runtime"].includes(step.kind)) {
+    if (running && ["models", "nodes", "comfyui", "python_runtime", "requirements"].includes(step.kind)) {
       const item = this.currentItem;
       if (item && item.percent != null && item.total) {
         sub.push(el("div", { class: "setup-progress" }, [
@@ -684,12 +694,10 @@ export class EnvSetupView {
       } else {
         sub.push(loadingState(
           item ? `正在下载 ${item.id}${item.size ? ` · ${fmtBytes(item.size)}` : ""}`
-            : step.kind === "python_runtime" ? (this.runtimeNote || this.jobData?.runtime_message || "正在准备 Python 运行时") : "正在下载",
+            : this.runtimeNote || this.jobData?.runtime_message || "正在准备",
           { compact: true },
         ));
       }
-    } else if (running && step.kind === "nodes") {
-      sub.push(el("div", { class: "hint" }, `正在安装节点 ${step.items_done + 1}/${step.items_total || "…"}`));
     } else if (running) {
       sub.push(el("div", { class: "hint" }, "执行中…"));
     }
@@ -750,7 +758,9 @@ export class EnvSetupView {
       actions.push(el("button", { class: "btn btn-sm", id: "setup-back", type: "button" }, [ic("check"), esc("完成")]));
     }
     if (job.status === "success") {
-      actions.push(el("div", { class: "setup-restart-hint" }, "安装完成。ComfyUI 重启后会自动重新探测；也可以点「重新探测」立即刷新 Bridge 与模型列表。"));
+      actions.push(el("div", { class: "setup-restart-hint" }, job.profile?.split(":").pop() === "bootstrap"
+        ? "安装完成。请双击安装目录旁的「启动 ComfyUI.bat」启动，WineFox 会自动连接。"
+        : "安装完成。ComfyUI 重启后会自动重新探测；也可以点「重新探测」立即刷新 Bridge 与模型列表。"));
     }
     if (!actions.length) return null;
     const wrap = el("div", { class: "row wrap gap-2 setup-job-actions" }, actions);
@@ -824,14 +834,27 @@ export class EnvSetupView {
     try {
       const job = await api.setupJob(jobId);
       if (this.activeJobId !== jobId || this._disposed) return;
-      this.jobData = job;
-      this._scheduleJobRender();
+      this.applySnapshot(job);
     } catch { /* 忽略，SSE 会补全状态 */ }
+  }
+
+  applySnapshot(job) {
+    const wasActive = this.jobIsActive();
+    this.jobData = job;
+    this.currentItem = job.current_item ? { ...job.current_item } : null;
+    this.currentPip = null;
+    this.runtimeNote = job.runtime_message || "";
+    if (wasActive && !this.jobIsActive()) this.finishJob();
+    else this._scheduleJobRender();
   }
 
   subscribeJob(jobId) {
     this.closeStream();
     this.sseHealthy = false;
+    if (!streamsEvents()) {
+      this.schedulePoll(500);
+      return;
+    }
     let source;
     try {
       source = new EventSource(api.setupJobEventsUrl(jobId));
@@ -873,10 +896,9 @@ export class EnvSetupView {
         try {
           const job = await api.setupJob(jobId);
           if (this.activeJobId !== jobId || this._disposed) return;
-          this.jobData = job;
-          this._scheduleJobRender();
+          this.pollDelay = 1000;
+          this.applySnapshot(job);
           if (this.jobIsActive()) this.schedulePoll(this.pollDelay);
-          else this.closeStream();
         } catch {
           if (this.activeJobId !== jobId || this._disposed) return;
           this.pollDelay = Math.min(this.pollDelay * 2, 10000);
