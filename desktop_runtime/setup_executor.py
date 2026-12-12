@@ -63,6 +63,8 @@ _SLOW_KEEP_SECONDS = 180.0
 #: 断线前确有进展时，在同一来源上续传的最多次数。
 _RESUME_MIN_BYTES = 1024 * 1024
 _MAX_RESUMES = 20
+#: 标记由从零装机创建的 Python 目录，只有带标记的目录才会被继续使用或修改。
+_PYTHON_MARKER = ".winefox-python-bootstrap"
 #: pip 解压大型 wheel 时会长时间没有输出，网络停滞由 pip 自己的 --timeout 处理。
 _PIP_IDLE_TIMEOUT = 900.0
 _PIP_PROGRESS = re.compile(r"Progress (\d+) of (\d+)")
@@ -942,6 +944,9 @@ class SetupExecutor:
                 if (major, minor) >= (min_major, min_minor):
                     code, _out, _err = await runner.run("-m", "pip", "--version")
                     if code == 0:
+                        python_dir = Path(probe.executable).parent
+                        if (python_dir / _PYTHON_MARKER).is_file():
+                            await asyncio.to_thread(self._link_embed_to_comfyui, python_dir, job.root)
                         job.emit("runtime_skipped", component="python", reason=f"检测到 Python {major}.{minor}")
                         return
             except SetupError as exc:
@@ -951,9 +956,8 @@ class SetupExecutor:
         target_dir = job.root.parent / embed.install_dir
         staging = job.work_dir / "python"
         staging.mkdir(parents=True, exist_ok=True)
-        marker_name = ".winefox-python-bootstrap"
         python_path = target_dir / "python.exe"
-        marker = target_dir / marker_name
+        marker = target_dir / _PYTHON_MARKER
         if target_dir.exists() or target_dir.is_symlink():
             owned = (
                 not target_dir.is_symlink() and not marker.is_symlink() and marker.is_file()
@@ -977,13 +981,14 @@ class SetupExecutor:
             await self._runtime_files(job, "正在配置 Python 环境", lambda _progress: self._enable_embed_site(
                 extracted, embed.version,
             ))
-            with (extracted / marker_name).open("x", encoding="ascii") as ownership:
+            with (extracted / _PYTHON_MARKER).open("x", encoding="ascii") as ownership:
                 ownership.write(embed.version)
             self._probe_cancel_check(job)
             if target_dir.exists() or target_dir.is_symlink():
                 raise SetupError(SetupErrorCode.ROOT_INVALID, f"{embed.install_dir} 已出现，请重新选择安装位置。")
             # pip's Windows launchers embed this interpreter's absolute path.
             await asyncio.to_thread(extracted.rename, target_dir)
+        await asyncio.to_thread(self._link_embed_to_comfyui, target_dir, job.root)
         python_exe = str(python_path)
         get_pip = staging / "get-pip.py"
         pip_sources = [
@@ -1070,6 +1075,18 @@ class SetupExecutor:
         content = pth.read_text(encoding="utf-8", errors="replace")
         if "#import site" in content:
             pth.write_text(content.replace("#import site", "import site"), encoding="utf-8")
+
+    @staticmethod
+    def _link_embed_to_comfyui(python_dir: Path, root: Path) -> None:
+        """带 ._pth 的嵌入式 Python 不会把脚本目录加入 sys.path，ComfyUI 会找不到自己的模块。
+
+        与官方便携包相同，在 ._pth 首行写入 ComfyUI 的相对路径。
+        """
+        entry = os.path.relpath(root, python_dir).replace("\\", "/")
+        for pth in python_dir.glob("python*._pth"):
+            lines = pth.read_text(encoding="utf-8", errors="replace").splitlines()
+            if entry not in (line.strip() for line in lines):
+                pth.write_text("\n".join([entry, *lines]) + "\n", encoding="utf-8")
 
     async def _run_requirements(self, job: SetupJob, state: StepState) -> None:
         """安装 PyTorch 与 ComfyUI 依赖：GPU 检测选官方 wheel 线，pip 走镜像。"""

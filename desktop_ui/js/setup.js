@@ -42,7 +42,7 @@ function withDeadline(run, ms, message) {
   });
 }
 
-const PROFILE_LABELS = { lite: "精简", full: "进阶", complete: "完整", complete_manual: "完整·自动补齐", bootstrap: "从零装机" };
+const PROFILE_LABELS = { lite: "精简", full: "进阶", complete: "完整", complete_manual: "完整·自动补齐", bootstrap: "从零装机", custom: "自定义", repair: "修复" };
 /* 不显示为普通选项的档案：bootstrap 需要先选安装目录（有专属按钮走专门流程），
  * complete_manual 是内部档案（完整装机已自动附带其自动补齐步骤）。 */
 const HIDDEN_PROFILES = new Set(["bootstrap", "complete_manual"]);
@@ -635,6 +635,8 @@ export class EnvSetupView {
 
   jobStatusText(job) {
     if (job.status === "failed") return job.error_message || "某一步骤失败";
+    // 结束后不再显示最后一条下载消息，否则看起来像还在进行。
+    if (!ACTIVE_STATUSES.has(job.status)) return "";
     // 所有在下载的组件（模型/节点/本体/Python 包）统一显示进度。
     if (this.currentItem?.size != null && this.currentItem.size > 0) {
       const item = this.currentItem;

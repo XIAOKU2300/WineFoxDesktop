@@ -154,3 +154,11 @@ test("T15 the desktop shell polls for progress instead of waiting on a buffered 
   view.renderJobPanelInto(panel);
   assert.match(panel.textContent, /正在安装/);
 });
+
+test("T15 a finished job no longer shows its last download message", async () => {
+  const env = await workspace();
+  const { EnvSetupView } = await env.module("desktop_ui/js/setup.js");
+  const view = new EnvSetupView();
+  assert.equal(view.jobStatusText({ status: "success", runtime_message: "正在下载 a.zip", steps: [] }), "");
+  assert.equal(view.jobStatusText({ status: "pending", runtime_message: "正在检测网络", steps: [] }), "正在检测网络");
+});

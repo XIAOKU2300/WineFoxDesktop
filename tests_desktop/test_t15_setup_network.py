@@ -105,6 +105,18 @@ class ManifestNetworkTests(unittest.TestCase):
         self.assertEqual(_parse_cuda_version("KMD Version: 617.42   CUDA UMD Version: 13.4 |"), "13.4")
         self.assertIsNone(_parse_cuda_version("no devices were found"))
 
+    def test_embedded_python_can_import_comfyui_modules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            python, root = Path(folder) / "python_embeded", Path(folder) / "我的 ComfyUI"
+            python.mkdir()
+            pth = python / "python311._pth"
+            pth.write_text("python311.zip\n.\n\nimport site\n", encoding="utf-8")
+            for _ in range(2):
+                self.executor._link_embed_to_comfyui(python, root)
+            self.assertEqual(
+                pth.read_text(encoding="utf-8").splitlines(), ["../我的 ComfyUI", "python311.zip", ".", "", "import site"],
+            )
+
     def test_pip_environment_selects_exactly_one_route(self):
         with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://stale:1", "https_proxy": "http://stale:1"}):
             direct, proxied = _pip_environment(""), _pip_environment(PROXY)
